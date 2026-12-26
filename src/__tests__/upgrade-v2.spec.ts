@@ -2741,7 +2741,8 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
       message:
         'Converting the document needs more than 1000 media type, encoding, header and form property entries (a 2.0 ' +
         '`consumes`, `produces` or path-level parameter applies to every operation, and the OpenAPI 3.0 form repeats ' +
-        'it in each); the conversion is abandoned and the document is returned without paths',
+        'it in each; so does an object that several places share); the conversion is abandoned and the document is ' +
+        'returned without paths',
       path: '',
     });
     // Within the budget: converted
@@ -2753,6 +2754,35 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
     expect(MAX_CONVERSION_ENTRIES).toBe(1_000_000);
     // A document that is not an object has no info to keep
     expect(upgradeSwagger2('x', { maxEntries: 1 }).tooLarge).toBeUndefined();
+  });
+
+  describe('counts the entries of what several places share, each time but the first', () => {
+    const many = <T>(value: T, prefix = 'x-') =>
+      Object.fromEntries(Array.from({ length: 1000 }, (_, i): [string, T] => [`${prefix}${i}`, value]));
+    const item = { get: operation(), ...many(1) };
+    const get = { ...operation(), ...many(1) };
+    const parameters = Array.from({ length: 1000 }, () => 'none');
+    const responses = many({ description: 'ok' }, 's');
+    const body = { name: 'b', in: 'body', schema: {}, ...many(1) };
+    const response = { description: 'ok', ...many(1) };
+    const withExamples = { description: 'ok', examples: many(1, 'a/') };
+
+    it.each<[string, (index: number) => object]>([
+      ['a path item', () => item],
+      ['an operation', () => ({ get })],
+      ['the parameters of path items', () => ({ get: operation(), parameters })],
+      ['the parameters of operations', () => ({ get: { ...operation(), parameters } })],
+      ['a map of responses', () => ({ get: { responses } })],
+      ['a body parameter', (i) => ({ post: { ...operation(), consumes: [`a/${i}`], parameters: [body] } })],
+      ['a response', (i) => ({ get: { produces: [`a/${i}`], responses: { 200: response } } })],
+      ['the examples of a response', (i) => ({ get: { produces: [`b/${i}`], responses: { 200: withExamples } } })],
+    ])('%s', (_name, shape) => {
+      const isTooLarge = (count: number) => {
+        const paths = Object.fromEntries(Array.from({ length: count }, (_, i) => [`/p${i}`, shape(i)]));
+        return upgradeSwagger2(swagger({ paths }), { maxEntries: 4500 }).tooLarge === true;
+      };
+      expect([1, 5, 6].map(isTooLarge)).toEqual([false, false, true]);
+    });
   });
 
   it('reads null or malformed options as absent', () => {
