@@ -1,7 +1,7 @@
 ## [1.0.1] - 2026-12-26
 
-### Fixed
-- Count what a Swagger 2.0 conversion reads again, not only what it creates (#23)
+### Security
+- `upgradeSwagger2` is bounded for a document whose places share objects, too. An object that is read again counts towards the limit of a conversion, each time but the first. A small document could take seconds and hundreds of megabytes.
 
 ## [1.0.0] - 2026-11-24
 
