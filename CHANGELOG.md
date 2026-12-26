@@ -1,3 +1,8 @@
+## [1.0.1] - 2026-12-26
+
+### Fixed
+- Count what a Swagger 2.0 conversion reads again, not only what it creates (#23)
+
 ## [1.0.0] - 2026-11-24
 
 ### Added
