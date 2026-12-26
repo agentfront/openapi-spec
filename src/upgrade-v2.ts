@@ -91,6 +91,9 @@ export const MAX_MEDIA_TYPES_PER_LIST = 32;
  * response headers and form body properties. A 2.0 document states once what
  * its 3.0 form repeats per operation, so a small document can need a large
  * conversion; past this the conversion is abandoned (`tooLarge`).
+ *
+ * The entries of an object or list that is read again count too: many paths
+ * can have the same Path Item Object, which is converted for each of them.
  */
 export const MAX_CONVERSION_ENTRIES = 1_000_000;
 
@@ -613,8 +616,10 @@ class Swagger2Upgrader {
     this.report(severity, code, message, trail),
   );
   private readonly origin: { scheme: string; authority: string } | undefined;
-  /** Entries created so far in content, encoding, header and form-property maps. */
+  /** Entries created so far in content, encoding, header and form-property maps, and those that were read again. */
   private entries = 0;
+  /** The objects and lists that were read, of those that are read at every place that has them */
+  private readonly alreadyRead = new Set<object>();
   /** Converted `parameters` lists, with the source index of each entry. */
   private readonly parameterIndexes = new WeakMap<object, readonly number[]>();
   /** Media type lists cut at `MAX_MEDIA_TYPES_PER_LIST`: how many, the media types dropped, the first one's place. */
@@ -661,7 +666,8 @@ class Swagger2Upgrader {
         message:
           `Converting the document needs more than ${this.maxEntries} media type, encoding, header and form ` +
           'property entries (a 2.0 `consumes`, `produces` or path-level parameter applies to every operation, and the ' +
-          'OpenAPI 3.0 form repeats it in each); the conversion is abandoned and the document is returned without paths',
+          'OpenAPI 3.0 form repeats it in each; so does an object that several places share); the conversion is ' +
+          'abandoned and the document is returned without paths',
         path: '',
       });
       const root: SpecRecord = { openapi: UPGRADED_OPENAPI_VERSION, paths: {} };
@@ -796,6 +802,13 @@ class Swagger2Upgrader {
   private charge(count: number): void {
     this.entries += count;
     if (this.entries > this.maxEntries) throw TOO_LARGE;
+  }
+
+  /** Counts the entries of `value`, an object or a list, when it is read again: the first time, the document bounds them. */
+  private chargeAgain(value: unknown): void {
+    if (value === null || typeof value !== 'object') return;
+    if (this.alreadyRead.has(value)) this.charge(Object.keys(value).length);
+    else this.alreadyRead.add(value);
   }
 
   /**
@@ -1116,6 +1129,7 @@ class Swagger2Upgrader {
     trail: Trail,
     context: { base: ServerBase; servers: readonly string[]; consumes: MediaTypes; produces: MediaTypes },
   ): SpecRecord | undefined {
+    this.chargeAgain(value);
     const pointer = trailPointer(trail);
     const layout = SPEC_PROFILES['2.0'];
     const listed = listOperations(value, { layout, pointer });
@@ -1153,6 +1167,7 @@ class Swagger2Upgrader {
     context: { base: ServerBase; servers: readonly string[]; consumes: MediaTypes; produces: MediaTypes },
   ): SpecRecord {
     const operation = entry.operation as unknown as SpecRecord;
+    this.chargeAgain(operation);
     this.reportUnknownFields(operation, OPERATION_FIELDS, trail, 'An Operation Object');
     const consumes = this.operationMediaTypes(
       ownProperty(operation, 'consumes'),
@@ -1223,6 +1238,7 @@ class Swagger2Upgrader {
       this.invalid(`\`parameters\` must be a list, found ${describeValue(value)}; it is ignored`, trail);
       return [];
     }
+    this.chargeAgain(value);
     const parameters: ListedParameter[] = [];
     for (let index = 0; index < value.length; index++) {
       const parameter = this.parseParameter(value[index], childTrail(trail, index));
@@ -1573,6 +1589,7 @@ class Swagger2Upgrader {
     let byList = this.bodies.get(parameter.source);
     const known = byList?.get(consumes.key);
     if (known !== undefined) return known;
+    this.chargeAgain(parameter.source);
     this.noteAssumed(consumes, trail);
     const schema = this.bodySchema(parameter);
     this.charge(consumes.types.length);
@@ -1770,6 +1787,7 @@ class Swagger2Upgrader {
       this.invalid(`\`responses\` must be an object, found ${describeValue(value)}; no response is converted`, trail);
       return out;
     }
+    this.chargeAgain(value);
     for (const key of Object.keys(value)) {
       const response = value[key];
       if (response === undefined) continue;
@@ -1794,6 +1812,8 @@ class Swagger2Upgrader {
     let byList = this.responses.get(value);
     const known = byList?.get(produces.key);
     if (known !== undefined) return known;
+    this.chargeAgain(value);
+    this.chargeAgain(parts.examples);
 
     // A media type entry for each `produces` value, when the response has a body or examples
     if (parts.schema !== undefined || parts.examples !== undefined) this.charge(produces.types.length);
