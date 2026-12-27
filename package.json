@@ -61,6 +61,7 @@
     "build": "yarn build:cjs && yarn build:esm && yarn build:types && cp package.json dist/ && node scripts/strip-dist-from-pkg.js dist/package.json && cp README.md LICENSE dist/",
     "test": "jest",
     "test:coverage": "jest --coverage",
+    "test:security": "node scripts/security-tests.mjs",
     "test:e2e": "jest -c jest.e2e.config.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json && tsc -p e2e/tsconfig.json",
     "verify:sources": "node scripts/sync-oas-sources.mjs",

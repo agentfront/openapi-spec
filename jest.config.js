@@ -1,6 +1,8 @@
 module.exports = {
   displayName: 'openapi-spec',
   testEnvironment: 'node',
+  // Not the submodule `security-tests`: jest.security.config.js runs it
+  roots: ['<rootDir>/src'],
   coverageProvider: 'v8',
   transform: {
     '^.+\\.[tj]s$': [
