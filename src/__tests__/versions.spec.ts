@@ -23,6 +23,7 @@ import {
   SPEC_PROFILES,
   STANDARD_METHODS,
   SUPPORTED_SPEC_VERSIONS,
+  UNSAFE_CHARACTER_CLASS,
   appendPointer,
   compareSpecFamilies,
   describeSpecVersionProblem,
@@ -30,6 +31,7 @@ import {
   detectSpecVersion,
   diagnosticKey,
   escapePointerSegment,
+  escapeUnsafeCharacters,
   featureNewerThanDeclared,
   getSpecProfile,
   isFeatureAvailable,
@@ -685,6 +687,47 @@ describe('diagnostic helpers', () => {
     expect(escapePointerSegment(segment)).toBe(expected);
   });
 
+  it.each<[string, string, string]>([
+    ['a soft hyphen', 'a\u00adb', 'a\\u00adb'],
+    ['a zero width space', 'a\u200bb', 'a\\u200bb'],
+    ['a filler', '\u3164', '\\u3164'],
+    ['a variation selector after a letter', 'a\ufe0fb', 'a\\ufe0fb'],
+    ['a variation selector after a digit', '1\ufe0f', '1\\ufe0f'],
+    ['a second variation selector', '\u2764\ufe0f\ufe0f', '\u2764\ufe0f\\ufe0f'],
+    ['a tag character, as two escapes', 'a\u{e0041}b', 'a\\udb40\\udc41b'],
+    ['a surrogate without its other half', '\ude00\ud83d', '\\ude00\\ud83d'],
+  ])('escapes %s in a text, a message and a pointer', (_name, text, expected) => {
+    expect(escapeUnsafeCharacters(text)).toBe(expected);
+    expect(describeValue(text)).toBe(`"${expected}"`);
+    expect(escapePointerSegment(text)).toBe(expected);
+    expect(appendPointer(`/${text}`, text)).toBe(`/${expected}/${expected}`);
+  });
+
+  it.each([
+    'caf\u00e9 na\u00efve',
+    '\u65e5\u672c\u8a9e \ud55c\uad6d\uc5b4',
+    '\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u05e2\u05d1\u05e8\u05d9\u05ea',
+    '\u0939\u093f\u0928\u094d\u0926\u0940',
+    'an emoji \u{1f600}, with a skin tone \u{1f44d}\u{1f3fd}, a flag \u{1f1ec}\u{1f1f7}',
+    'a heart \u2764\ufe0f, a keycap 1\ufe0f\u20e3, a sun as text \u2600\ufe0e',
+    'a no-break space\u00a0and "quotes"',
+  ])('leaves %p as it is', (text) => {
+    expect(escapeUnsafeCharacters(text)).toBe(text);
+    expect(describeValue(text)).toBe(JSON.stringify(text.length > 64 ? `${text.slice(0, 64)}...` : text));
+    expect(escapePointerSegment(text)).toBe(text);
+  });
+
+  it('names every control, format, separator and ignorable character, and no other', () => {
+    const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+    const inClass = new RegExp(`[${UNSAFE_CHARACTER_CLASS}]`);
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const character = String.fromCodePoint(code);
+      const surrogate = code >= 0xd800 && code <= 0xdfff;
+      if (escapeUnsafeCharacters(character) !== character !== (surrogate || unsafe.test(character))) throw new Error(code.toString(16));
+      if (code <= 0xffff && !surrogate && inClass.test(character) !== unsafe.test(character)) throw new Error(code.toString(16));
+    }
+  });
+
   it('cuts a long segment at a bound, with a marker, without splitting an escape or a surrogate pair', () => {
     expect(MAX_POINTER_SEGMENT_LENGTH).toBe(256);
     expect(POINTER_TRUNCATION_MARKER).toBe('...(truncated)');
@@ -695,6 +738,11 @@ describe('diagnostic helpers', () => {
     expect(escapePointerSegment(`${'a'.repeat(254)}/`)).toBe(`${'a'.repeat(254)}~1`);
     expect(escapePointerSegment(`${'a'.repeat(251)}\u0007`)).toBe(`${'a'.repeat(251)}...(truncated)`);
     expect(escapePointerSegment(`${'a'.repeat(255)}\ud83d\ude00`)).toBe(`${'a'.repeat(255)}...(truncated)`);
+    expect(escapePointerSegment(`${'a'.repeat(254)}\ud83d\ude00`)).toBe(`${'a'.repeat(254)}\ud83d\ude00`);
+    expect(escapePointerSegment(`${'a'.repeat(255)}\u0007`)).toBe(`${'a'.repeat(255)}...(truncated)`);
+    expect(escapePointerSegment(`${'a'.repeat(244)}\u{e0041}`)).toBe(`${'a'.repeat(244)}\\udb40\\udc41`);
+    expect(escapePointerSegment(`${'a'.repeat(245)}\u{e0041}`)).toBe(`${'a'.repeat(245)}...(truncated)`);
+    expect(escapePointerSegment(`/~${'a'.repeat(300)}`)).toBe(`~1~0${'a'.repeat(252)}...(truncated)`);
   });
 
   it('bounds the work and the output for a huge segment', () => {
@@ -952,6 +1000,7 @@ describe('the spec barrel', () => {
       'describeValue',
       'diagnosticKey',
       'escapePointerSegment',
+      'escapeUnsafeCharacters',
       'jsonPointer',
     ],
     operations: [
