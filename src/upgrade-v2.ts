@@ -593,6 +593,16 @@ interface ResponseParts {
   readonly extensions: SpecRecord;
 }
 
+/** The `ResponseParts.exampleKeys` of a response without examples. */
+const NO_EXAMPLE_KEYS: ReadonlyMap<string, string> = new Map();
+
+/** What a `schemes` list says, and what is reported at each place that has it. */
+interface SchemeList {
+  /** `http` and `https`, in the order written. */
+  readonly schemes: readonly string[];
+  readonly findings: ReadonlyArray<{ readonly code: string; readonly message: string }>;
+}
+
 /** What `serverUrls` builds from: the validated root fields. */
 interface ServerBase {
   readonly host: string | undefined;
@@ -630,6 +640,10 @@ class Swagger2Upgrader {
     produces: { key: {}, field: 'produces', types: [JSON_MEDIA_TYPE], essences: [JSON_MEDIA_TYPE], declared: false },
   };
   private readonly assumedReported = new Set<'consumes' | 'produces'>();
+  /** What each `schemes` list says, by source array. */
+  private readonly schemeLists = new Map<unknown[], SchemeList>();
+  /** The server URLs of an operation, by its schemes; `undefined` where they are the root's. */
+  private readonly operationUrls = new Map<string, readonly string[] | undefined>();
   /** Whether an operation's `schemes` was reported as inapplicable (once per document). */
   private relativeSchemesReported = false;
 
@@ -643,6 +657,8 @@ class Swagger2Upgrader {
   private readonly itemsSchemas = new Map<object, SpecRecord>();
   private readonly headers = new Map<object, SpecRecord | null>();
   private readonly responseParts = new Map<object, ResponseParts | null>();
+  /** `ResponseParts.exampleKeys` of each `examples` map. */
+  private readonly exampleKeys = new Map<object, ReadonlyMap<string, string>>();
   private readonly responses = new Map<object, Map<object, SpecRecord>>();
 
   constructor(
@@ -860,7 +876,8 @@ class Swagger2Upgrader {
    * `https`, in the order written, without duplicates, in any letter case
    * (`HTTP`). `ws` and `wss` are valid 2.0 schemes, but an HTTP operation is
    * never sent over them, so they make no server (one diagnostic); anything
-   * else is invalid. `undefined` when absent or not a list.
+   * else is invalid. `undefined` when absent or not a list. A list is read
+   * once, and what is wrong with it is reported at each place that has it.
    */
   private schemeList(value: unknown, trail: Trail): readonly string[] | undefined {
     if (value === undefined) return undefined;
@@ -868,6 +885,17 @@ class Swagger2Upgrader {
       this.invalid(`\`schemes\` must be a list, found ${describeValue(value)}; it is ignored`, trail);
       return undefined;
     }
+    let list = this.schemeLists.get(value);
+    if (list === undefined) {
+      list = this.readSchemes(value);
+      this.schemeLists.set(value, list);
+    }
+    for (const { code, message } of list.findings) this.report('warning', code, message, trail);
+    return list.schemes;
+  }
+
+  private readSchemes(value: readonly unknown[]): SchemeList {
+    const findings: Array<{ code: string; message: string }> = [];
     const schemes: string[] = [];
     const sockets: string[] = [];
     const rejected: string[] = [];
@@ -884,20 +912,18 @@ class Swagger2Upgrader {
       if (rejected.length < LISTED_NAMES) rejected.push(describeValue(entry));
     }
     if (rejectedCount > 0) {
-      this.invalid(
-        `\`schemes\` may only hold "http", "https", "ws" and "wss"; ${rejected.join(', ')}${rejectedCount > rejected.length ? ` and ${rejectedCount - rejected.length} more` : ''} ${rejectedCount === 1 ? 'is' : 'are'} ignored`,
-        trail,
-      );
+      findings.push({
+        code: SPEC_DIAGNOSTIC_CODES.SWAGGER_INVALID_VALUE,
+        message: `\`schemes\` may only hold "http", "https", "ws" and "wss"; ${rejected.join(', ')}${rejectedCount > rejected.length ? ` and ${rejectedCount - rejected.length} more` : ''} ${rejectedCount === 1 ? 'is' : 'are'} ignored`,
+      });
     }
     if (sockets.length > 0) {
-      this.report(
-        'warning',
-        SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
-        `\`schemes\` lists ${listNames(sockets, sockets.length)} (WebSocket), which an HTTP operation is never sent over; no server is made for ${sockets.length === 1 ? 'it' : 'them'}`,
-        trail,
-      );
+      findings.push({
+        code: SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
+        message: `\`schemes\` lists ${listNames(sockets, sockets.length)} (WebSocket), which an HTTP operation is never sent over; no server is made for ${sockets.length === 1 ? 'it' : 'them'}`,
+      });
     }
-    return schemes;
+    return { schemes, findings };
   }
 
   /**
@@ -1228,9 +1254,16 @@ class Swagger2Upgrader {
       }
       return undefined;
     }
-    const urls = this.serverUrls(context.base, schemes, false);
-    const same = urls.length === context.servers.length && urls.every((url, index) => url === context.servers[index]);
-    return same ? undefined : urls.map((url) => ({ url }));
+    // Few lists of schemes are possible, so the URLs, as long as `basePath`, are written and compared once for each
+    const key = schemes.join(' ');
+    let urls = this.operationUrls.get(key);
+    if (!this.operationUrls.has(key)) {
+      const own = this.serverUrls(context.base, schemes, false);
+      const same = own.length === context.servers.length && own.every((url, index) => url === context.servers[index]);
+      urls = same ? undefined : own;
+      this.operationUrls.set(key, urls);
+    }
+    return urls?.map((url) => ({ url }));
   }
 
   // -- Parameters -----------------------------------------------------------
@@ -1902,13 +1935,8 @@ class Swagger2Upgrader {
 
     const examplesValue = ownProperty(value, 'examples');
     let examples: SpecRecord | undefined;
-    const exampleKeys = new Map<string, string>();
     if (isSpecObject(examplesValue)) {
       examples = examplesValue;
-      for (const key of Object.keys(examplesValue)) {
-        const essence = mediaTypeEssence(key);
-        if (!exampleKeys.has(essence)) exampleKeys.set(essence, key);
-      }
     } else if (examplesValue !== undefined) {
       this.invalid(
         `\`examples\` must map media types to examples, found ${describeValue(examplesValue)}; it is ignored`,
@@ -1942,11 +1970,25 @@ class Swagger2Upgrader {
       headers,
       schema,
       examples,
-      exampleKeys,
+      exampleKeys: this.exampleKeysOf(examples),
       extensions,
     };
     this.responseParts.set(value, parts);
     return parts;
+  }
+
+  /** The keys of an `examples` map by media type essence, the first key of each, memoised by map. */
+  private exampleKeysOf(examples: SpecRecord | undefined): ReadonlyMap<string, string> {
+    if (examples === undefined) return NO_EXAMPLE_KEYS;
+    const known = this.exampleKeys.get(examples);
+    if (known !== undefined) return known;
+    const keys = new Map<string, string>();
+    for (const key of Object.keys(examples)) {
+      const essence = mediaTypeEssence(key);
+      if (!keys.has(essence)) keys.set(essence, key);
+    }
+    this.exampleKeys.set(examples, keys);
+    return keys;
   }
 
   /** A response Header Object as an OpenAPI 3.0 Header Object, memoised by source. */

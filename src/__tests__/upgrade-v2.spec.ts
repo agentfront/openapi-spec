@@ -625,6 +625,23 @@ describe('upgradeSwagger2: servers', () => {
       expect(Object.values(result.doc.paths).every((item: any) => item.get.servers === undefined)).toBe(true);
     });
 
+    it('that several operations share give each its servers, and are reported at each place', () => {
+      const schemes = ['HTTP', 'ws', 'ftp', 'https'];
+      const paths = { '/a': { get: operation({ schemes }), put: operation({ schemes }) }, '/b': { get: operation({ schemes: ['https'] }) } };
+      const { doc, diagnostics } = run(swagger({ paths }));
+
+      const servers = [{ url: 'http://api.example.com' }, { url: 'https://api.example.com' }];
+      expect(doc.paths['/a'].get.servers).toEqual(servers);
+      expect(doc.paths['/a'].put.servers).toEqual(servers);
+      expect(doc.paths['/a'].put.servers).not.toBe(doc.paths['/a'].get.servers);
+      expect(doc.paths['/b'].get.servers).toBeUndefined();
+      const places = ' (in 2 places: /paths/~1a/get/schemes, /paths/~1a/put/schemes)';
+      expect(diagnostics.map((d) => [d.code, d.path, d.message.endsWith(places)])).toEqual([
+        [C.SWAGGER_INVALID_VALUE, '/paths/~1a/get/schemes', true],
+        [C.SWAGGER_NOT_CONVERTED, '/paths/~1a/get/schemes', true],
+      ]);
+    });
+
     it('are ignored when not a list', () => {
       const result = run(withOperation(operation({ schemes: 'http' })));
 
@@ -1738,6 +1755,15 @@ describe('upgradeSwagger2: responses', () => {
       },
     );
     expect(responseOf({ description: 'none' }).response).toEqual({ description: 'none' });
+  });
+
+  it('match an examples map that several responses share for each of them', () => {
+    const examples = { 'TEXT/PLAIN; charset=utf-8': 'a', 'text/plain': 'b' };
+    const responses = { 200: { description: 'one', examples }, 201: { description: 'two', examples } };
+    const result = run(withOperation(operation({ responses, produces: ['text/plain;v=1'] })));
+
+    const content = { 'text/plain;v=1': { example: 'a' } };
+    expect(postOf(result).responses).toEqual({ 200: { description: 'one', content }, 201: { description: 'two', content } });
   });
 
   it('report examples for media types the operation does not produce', () => {
