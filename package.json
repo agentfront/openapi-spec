@@ -82,6 +82,17 @@
     "typescript": "^5.0.0",
     "yaml": "^2.9.0"
   },
+  "dependenciesMeta": {
+    "@swc/core": {
+      "built": true
+    },
+    "esbuild": {
+      "built": true
+    },
+    "unrs-resolver": {
+      "built": true
+    }
+  },
   "resolutions": {
     "@istanbuljs/load-nyc-config/js-yaml": "^5.4.2",
     "glob": "^14.0.2",
