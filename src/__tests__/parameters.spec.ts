@@ -12,6 +12,10 @@ describe('pathTemplateNames', () => {
     expect(pathTemplateNames('/a/{}')).toEqual([]);
   });
 
+  it('finds none in a value that is no text', () => {
+    for (const value of [undefined, null, 5, {}, ['/{a}']]) expect(pathTemplateNames(value as unknown as string)).toEqual([]);
+  });
+
   it('reads only the innermost braces of nested ones', () => {
     expect(pathTemplateNames('/a/{{x}}')).toEqual(['x']);
   });

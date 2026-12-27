@@ -720,6 +720,7 @@ describe('diagnostic helpers', () => {
     expect(appendPointer('', 'x')).toBe('/x');
     expect(appendPointer('/x')).toBe('/x');
     expect(appendPointer('/paths/a\nb', 'get')).toBe('/paths/a\\u000ab/get');
+    for (const base of [undefined, null, 5, {}]) expect(appendPointer(base as unknown as string, 'x')).toBe('/x');
     expect(jsonPointer('paths', 'x'.repeat(1000), 'get')).toBe(`/paths/${'x'.repeat(256)}...(truncated)/get`);
   });
 

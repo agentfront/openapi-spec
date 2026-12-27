@@ -30,6 +30,7 @@ export function readParameterName(value: unknown): ParameterName {
 
 /** The names the template expressions of a path key hold, in order: `/a/{id}/{x}` holds `id` and `x` */
 export function pathTemplateNames(path: string): string[] {
+  if (typeof path !== 'string') return [];
   return (path.match(/\{([^{}]+)\}/g) ?? []).map((expression) => expression.slice(1, -1));
 }
 

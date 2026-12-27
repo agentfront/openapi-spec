@@ -210,10 +210,11 @@ export function jsonPointer(...segments: ReadonlyArray<string | number>): string
 /**
  * Extends the pointer `base` with unescaped segments. `base` is expected to
  * come from `jsonPointer`/`appendPointer`; it is not re-escaped or cut, but
- * any unsafe character in it is still replaced by its `\uXXXX` escape.
+ * any unsafe character in it is still replaced by its `\uXXXX` escape. A
+ * `base` that is no string is the document root.
  */
 export function appendPointer(base: string, ...segments: ReadonlyArray<string | number>): string {
-  return escapeUnsafeCharacters(base) + jsonPointer(...segments);
+  return (typeof base === 'string' ? escapeUnsafeCharacters(base) : '') + jsonPointer(...segments);
 }
 
 /** Longest stretch of a document string `describeValue` quotes by default. */
@@ -280,7 +281,10 @@ function hash64(text: string): string {
  * characters, then `#`, its length in base 36 and a 64-bit hash of the whole
  * (at most 448 + 1 + 6 + 1 + 16 = 472 characters for any JavaScript string).
  * Two different long diagnostics share a key only if they agree on those 448
- * characters and the length and their hashes collide.
+ * characters and the length and their hashes collide. The hash is not
+ * cryptographic: whoever writes a document can make two of its own long texts
+ * share a key, so a key tells findings (or the names of one document) apart
+ * and decides nothing between documents that do not trust each other.
  */
 export function diagnosticKey(diagnostic: SpecDiagnostic): string {
   const full = JSON.stringify([diagnostic.severity, diagnostic.code, diagnostic.path ?? null, diagnostic.message]);

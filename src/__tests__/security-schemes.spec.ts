@@ -27,6 +27,15 @@ describe('securitySchemeProblem', () => {
     expect(securitySchemeProblem({ type: 7 }, latest)?.problem).toBe(`has the type 7, which is none of ${latestTypes}`);
   });
 
+  it('reads a value that is no scheme as one without a type', () => {
+    for (const value of [null, undefined, 'http', 5]) {
+      expect(securitySchemeProblem(value as unknown as Record<string, unknown>, latest)).toEqual({
+        field: 'type',
+        problem: `has the type undefined, which is none of ${latestTypes}`,
+      });
+    }
+  });
+
   it('applies the rules of the profile it is given', () => {
     // Swagger 2.0 has `basic` and no `http`; OpenAPI 3.0 has no `mutualTLS`
     expect(securitySchemeProblem({ type: 'basic' }, SPEC_PROFILES['2.0'])).toBeUndefined();
