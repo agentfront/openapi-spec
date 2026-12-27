@@ -47,6 +47,42 @@ describe('wrapReferenceSiblings', () => {
     expect(document.components.responses.example.content['text/plain'].schema).toEqual(wrapped);
   });
 
+  it('reads a name that starts with x- as a name, and as an extension where the object can have one', () => {
+    const named = () => ({ 'x-rate-limit': { schema: { ...code } }, plain: { schema: { ...code } } });
+    const document = {
+      paths: {
+        'x-paths': { get: { parameters: [{ schema: { ...code } }] } },
+        '/p': {
+          get: {
+            responses: {
+              'x-responses': { content: { 'text/plain': { schema: { ...code } } } },
+              200: { headers: named(), content: { 'x-custom/type': { schema: { ...code } } } },
+            },
+          },
+        },
+      },
+      components: { parameters: named(), headers: named(), 'x-components': named() },
+    };
+    wrapReferenceSiblings(document);
+    const schema = { allOf: [{ $ref: '#/components/schemas/Code' }], maxLength: 5 };
+    const wrapped = { 'x-rate-limit': { schema }, plain: { schema } };
+    const left = { schema: code };
+    expect(document).toEqual({
+      paths: {
+        'x-paths': { get: { parameters: [left] } },
+        '/p': {
+          get: {
+            responses: {
+              'x-responses': { content: { 'text/plain': left } },
+              200: { headers: wrapped, content: { 'x-custom/type': { schema } } },
+            },
+          },
+        },
+      },
+      components: { parameters: wrapped, headers: wrapped, 'x-components': { 'x-rate-limit': left, plain: left } },
+    });
+  });
+
   it('leaves a $ref with only annotations beside it, a reference that is no schema, and data alone', () => {
     const document = {
       components: {
