@@ -2846,6 +2846,32 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
   });
 });
 
+describe('upgradeSwagger2: the places of a finding', () => {
+  it.each([
+    [1, ''],
+    [2, ' (in 2 places: P0, P1)'],
+    [3, ' (in 3 places: P0, P1, P2)'],
+    [4, ' (in 4 places: P0, P1, P2 and 1 more)'],
+  ])('lists the first three of %i, wherever they are in a schema', (count, places) => {
+    const schema: Record<string, any> = { type: 'object', properties: {} };
+    for (let index = 0; index < count; index++) schema['properties'][`p${index}`] = { items: { items: [{}] } };
+    const { diagnostics } = run(swagger({ definitions: { 'a/b': { allOf: [{}, schema] } } }));
+
+    // The walk takes the last property first
+    const place = (index: number) => `/definitions/a~1b/allOf/1/properties/p${count - 1 - index}/items/items`;
+    expect(diagnostics).toEqual([
+      {
+        severity: 'warning',
+        code: C.SWAGGER_NOT_CONVERTED,
+        message:
+          '`items` lists one schema per position (a tuple), which OpenAPI 3.0 cannot express; any item is accepted (`items: {}`)' +
+          places.replace(/P(\d)/g, (_match, index) => place(Number(index))),
+        path: place(0),
+      },
+    ]);
+  });
+});
+
 describe('upgradeSwagger2: path parameters (review round 2)', () => {
   it.each([[undefined], [false], ['yes']])('converts a path parameter with required %p as required, saying so', (required) => {
     const parameter: Record<string, unknown> = { name: 'id', in: 'path', type: 'string' };

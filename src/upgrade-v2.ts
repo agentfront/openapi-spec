@@ -405,24 +405,21 @@ const MAX_TRAIL_SEGMENTS = 32;
  * step, turned into a JSON Pointer only when a diagnostic needs one.
  */
 interface Trail {
-  /** Pointer (already escaped) the chain starts from. */
-  readonly root: string;
+  /** What the chain starts from: a pointer (already escaped), or the shallow chain a walk of any depth starts at. */
+  readonly start: string | Trail;
   readonly parent: Trail | undefined;
   readonly segment: string | number;
 }
 
-const rootTrail = (pointer: string): Trail => ({ root: pointer, parent: undefined, segment: '' });
+const rootTrail = (start: string | Trail): Trail => ({ start, parent: undefined, segment: '' });
 
-const childTrail = (parent: Trail, segment: string | number): Trail => ({ root: parent.root, parent, segment });
-
-/** `trail` as the root of a new chain: its pointer is computed once (it is shallow), deeper segments hang below. */
-const anchorTrail = (trail: Trail): Trail => rootTrail(trailPointer(trail));
+const childTrail = (parent: Trail, segment: string | number): Trail => ({ start: parent.start, parent, segment });
 
 /**
  * The pointer of `trail`, keeping at most its last `MAX_TRAIL_SEGMENTS`
- * segments below its root. Walks that can go arbitrarily deep (a schema
- * graph, an Items chain) start from `anchorTrail`, so a cut pointer still
- * names where the walk started.
+ * segments below its start. A walk that can go arbitrarily deep (a schema
+ * graph, an Items chain) starts a chain of its own at the place it is made
+ * from, so a cut pointer still names where the walk started.
  */
 function trailPointer(trail: Trail): string {
   const segments: Array<string | number> = [];
@@ -432,11 +429,11 @@ function trailPointer(trail: Trail): string {
     node = node.parent;
   }
   segments.reverse();
+  const start = typeof trail.start === 'string' ? trail.start : trailPointer(trail.start);
   return node.parent === undefined
-    ? appendPointer(trail.root, ...segments)
-    : appendPointer(trail.root, POINTER_TRUNCATION_MARKER, ...segments);
+    ? appendPointer(start, ...segments)
+    : appendPointer(start, POINTER_TRUNCATION_MARKER, ...segments);
 }
-
 
 /** Copies `key` from `source` to `target` when `source` owns it with a value. */
 function copyField(source: SpecRecord, target: SpecRecord, key: string): void {
@@ -779,15 +776,20 @@ class Swagger2Upgrader {
     trail: Trail,
     fields?: FindingGroup['fields'],
   ): FindingGroup {
-    const path = trailPointer(trail);
     let group = this.groups.get(kind);
+    if (group !== undefined && group.places.length === LISTED_PLACES) {
+      // Counted only: its place is not listed, so it is not written as a pointer
+      group.count++;
+      return group;
+    }
+    const path = trailPointer(trail);
     if (group === undefined) {
       group = { diagnostic: { severity, code, message, path }, count: 0, places: [], ...(fields && { fields }) };
       this.groups.set(kind, group);
       this.diagnostics.push(group.diagnostic);
     }
     group.count++;
-    if (group.places.length < LISTED_PLACES) group.places.push(path);
+    group.places.push(path);
     return group;
   }
 
@@ -807,7 +809,7 @@ class Swagger2Upgrader {
   /** Counts the entries of `value`, an object or a list, when it is read again: the first time, the document bounds them. */
   private chargeAgain(value: unknown): void {
     if (value === null || typeof value !== 'object') return;
-    if (this.alreadyRead.has(value)) this.charge(Object.keys(value).length);
+    if (this.alreadyRead.has(value)) this.charge(Array.isArray(value) ? value.length : Object.keys(value).length);
     else this.alreadyRead.add(value);
   }
 
@@ -1491,7 +1493,7 @@ class Swagger2Upgrader {
     const chain: Array<{ node: SpecRecord; trail: Trail; next: SpecRecord | undefined }> = [];
     const onChain = new Set<object>();
     let node: SpecRecord | undefined = start;
-    let nodeTrail = anchorTrail(trail);
+    let nodeTrail = rootTrail(trail);
     while (node !== undefined && !this.itemsSchemas.has(node) && !onChain.has(node)) {
       onChain.add(node);
       const next = ownProperty(node, 'items');
@@ -2130,7 +2132,7 @@ class SchemaRewriter {
   rewrite(root: SpecRecord, trail: Trail): SpecRecord {
     const known = this.results.get(root);
     if (known !== undefined) return known;
-    const batch = new Map<object, SchemaNode>([[root, { trail: anchorTrail(trail), parents: [], dirty: false }]]);
+    const batch = new Map<object, SchemaNode>([[root, { trail: rootTrail(trail), parents: [], dirty: false }]]);
     const order: SpecRecord[] = [];
     const stack: SpecRecord[] = [root];
     while (stack.length > 0) {
