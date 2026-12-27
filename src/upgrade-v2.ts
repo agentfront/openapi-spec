@@ -13,12 +13,17 @@
  * - **Total.** It never throws. A value of the wrong kind is reported
  *   (`SWAGGER_INVALID_VALUE`) and skipped; every lossy or impossible
  *   conversion is a diagnostic whose code is in `SPEC_DIAGNOSTIC_CODES`.
+ *   That is for every value a parser of JSON or YAML gives, cycles included:
+ *   what a getter or a Proxy of the caller throws when it is read is thrown.
  * - **Pure.** The input is never mutated. Root, path items, operations,
  *   parameters, request bodies, responses, headers and security schemes are
- *   new objects. Schema Objects, examples, defaults, enums, `info`, `tags`,
- *   `externalDocs` and security requirements are attached by reference, so
- *   sharing and cycles survive; only a schema that must change shape (below)
- *   is replaced by a new object, and so is each schema that leads to one.
+ *   new objects. What they hold is attached by reference: Schema Objects,
+ *   examples, defaults, enums, `info`, `tags`, `externalDocs`, security
+ *   requirements, the `scopes` of a security scheme and the value of every
+ *   `x-` extension. So sharing and cycles survive, and a caller that changes
+ *   the result in place copies it first. Only a schema that must change shape
+ *   (below) is replaced by a new object, and so is each schema that leads to
+ *   one.
  * - **Linear.** Every source object is converted once per context it is used
  *   in: a non-body parameter, a header, an Items Object, a schema and a map
  *   or list of schemas (`properties`, `allOf`, ...) once; a body parameter
@@ -595,6 +600,9 @@ interface ResponseParts {
 
 /** The `ResponseParts.exampleKeys` of a response without examples. */
 const NO_EXAMPLE_KEYS: ReadonlyMap<string, string> = new Map();
+
+/** A response key Swagger 2.0 allows (any three digits) and OpenAPI 3.0 does not: it has the status codes 100 to 599. */
+const NO_STATUS_CODE = /^[06-9][0-9]{2}$/;
 
 /** What a `schemes` list says, and what is reported at each place that has it. */
 interface SchemeList {
@@ -1829,6 +1837,15 @@ class Swagger2Upgrader {
       if (response === undefined) continue;
       if (key.startsWith('x-')) {
         setOwnProperty(out, key, response);
+        continue;
+      }
+      if (NO_STATUS_CODE.test(key)) {
+        this.report(
+          'warning',
+          SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
+          `The response ${describeValue(key)} is for no HTTP status code (100 to 599), and OpenAPI 3.0 has no place for it; it is not converted`,
+          childTrail(trail, key),
+        );
         continue;
       }
       const converted = this.response(response, produces, childTrail(trail, key));

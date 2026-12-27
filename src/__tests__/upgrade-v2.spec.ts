@@ -1757,6 +1757,23 @@ describe('upgradeSwagger2: responses', () => {
     expect(responseOf({ description: 'none' }).response).toEqual({ description: 'none' });
   });
 
+  it('are not converted for a key that is no status code, which OpenAPI 3.0 has no place for', () => {
+    const responses = { 200: ok, 600: ok, '099': ok, 999: ok, default: ok, '4XX': ok, 20: ok, 'x-r': 1 };
+    const result = run(withOperation(operation({ responses })));
+
+    expect(postOf(result).responses).toEqual({ 200: ok, default: ok, '4XX': ok, 20: ok, 'x-r': 1 });
+    expect(result.diagnostics).toEqual([
+      {
+        severity: 'warning',
+        code: C.SWAGGER_NOT_CONVERTED,
+        message:
+          'The response "600" is for no HTTP status code (100 to 599), and OpenAPI 3.0 has no place for it; it is not ' +
+          'converted (in 3 places: /paths/~1x/post/responses/600, /paths/~1x/post/responses/999, /paths/~1x/post/responses/099)',
+        path: '/paths/~1x/post/responses/600',
+      },
+    ]);
+  });
+
   it('match an examples map that several responses share for each of them', () => {
     const examples = { 'TEXT/PLAIN; charset=utf-8': 'a', 'text/plain': 'b' };
     const responses = { 200: { description: 'one', examples }, 201: { description: 'two', examples } };
@@ -2925,6 +2942,26 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
     expect(long.diagnostics).toHaveLength(1);
     expect(long.diagnostics[0].message).toContain(`${'k'.repeat(240)}`);
     expect(long.diagnostics[0].message).toMatch(/k\.\.\., \/paths\//);
+  });
+});
+
+describe('upgradeSwagger2: what the result shares with the document', () => {
+  it('attaches what the converted objects hold by reference', () => {
+    const scopes = { read: 'Read pets' };
+    const extension = { a: 1 };
+    const document = swagger({
+      securityDefinitions: { o: { type: 'oauth2', flow: 'password', tokenUrl: 'u', scopes, 'x-s': extension } },
+      security: [{ o: ['read'] }],
+      tags: [{ name: 't' }],
+      externalDocs: { url: 'u' },
+      paths: { '/x': { post: operation({ 'x-o': extension }) } },
+    });
+    const { doc } = run(document);
+
+    expect(doc.components.securitySchemes.o.flows.password.scopes).toBe(scopes);
+    expect(doc.components.securitySchemes.o['x-s']).toBe(extension);
+    expect(doc.paths['/x'].post['x-o']).toBe(extension);
+    for (const field of ['info', 'security', 'tags', 'externalDocs']) expect(doc[field]).toBe(document[field]);
   });
 });
 
