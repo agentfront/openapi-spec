@@ -2378,6 +2378,50 @@ describe('upgradeSwagger2: schemas', () => {
     expect(diagnostics.map((d) => d.path)).toEqual(['/definitions/A/properties/t/items']);
   });
 
+  it.each<[string, (value: any) => Record<string, unknown>, unknown, unknown]>([
+    ['a properties map', (properties) => ({ properties }), { a: { type: 'file' }, b: 5 }, { a: { type: 'string', format: 'binary' }, b: 5 }],
+    ['an allOf list', (allOf) => ({ allOf }), [{ type: 'file' }, 5], [{ type: 'string', format: 'binary' }, 5]],
+    ['an anyOf list', (anyOf) => ({ anyOf }), [{ type: 'file' }], [{ type: 'string', format: 'binary' }]],
+    ['a oneOf list', (oneOf) => ({ oneOf }), [{ type: 'file' }], [{ type: 'string', format: 'binary' }]],
+  ])('convert %s that several schemas share once, whichever definition has it', (_name, make, shared, converted) => {
+    const { schemas } = definitionsOf({
+      A: make(shared),
+      B: { items: { ...make(shared), 'x-nullable': true }, not: make(shared) },
+    });
+
+    expect(schemas).toEqual({ A: make(converted), B: { items: { ...make(converted), nullable: true }, not: make(converted) } });
+    const [keyword] = Object.keys(make(shared));
+    expect(schemas.A[keyword]).not.toBe(shared);
+    expect(schemas.B.items[keyword]).toBe(schemas.A[keyword]);
+    expect(schemas.B.not[keyword]).toBe(schemas.A[keyword]);
+  });
+
+  it('keep a map of schemas that do not change where no schema having it changes', () => {
+    const properties = { a: { type: 'string' } };
+    const { schemas } = definitionsOf({ A: { properties }, B: { properties, discriminator: 'a' }, C: { properties } });
+
+    expect(schemas.A.properties).toBe(properties);
+    expect(schemas.C.properties).toBe(properties);
+    expect(schemas.B.properties).toEqual(properties);
+    expect(schemas.B.properties).not.toBe(properties);
+  });
+
+  it('read a type list that several schemas share once, and report it for each of them', () => {
+    const type = ['string', 'null', 'integer', 'string', 5];
+    const { schemas, diagnostics } = definitionsOf({ A: { type }, B: { type, nullable: false }, C: { type, anyOf: [{}] } });
+    const alternatives = [{ type: 'string', nullable: true }, { type: 'integer' }];
+
+    expect(schemas).toEqual({
+      A: { anyOf: alternatives },
+      B: { anyOf: alternatives, nullable: false },
+      C: { anyOf: [{}], allOf: [{ anyOf: alternatives }] },
+    });
+    expect(diagnostics.map((d) => d.message)).toEqual([
+      '`type` lists values that are not type names; they are ignored (in 3 places: /definitions/A/type, ' +
+        '/definitions/B/type, /definitions/C/type)',
+    ]);
+  });
+
   it('leave subschema slots that hold no schema as they are', () => {
     const schema = {
       discriminator: 'k',
@@ -2780,6 +2824,18 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
       const isTooLarge = (count: number) => {
         const paths = Object.fromEntries(Array.from({ length: count }, (_, i) => [`/p${i}`, shape(i)]));
         return upgradeSwagger2(swagger({ paths }), { maxEntries: 4500 }).tooLarge === true;
+      };
+      expect([1, 5, 6].map(isTooLarge)).toEqual([false, false, true]);
+    });
+
+    const allOf = Array.from({ length: 1000 }, () => ({}));
+    it.each<[string, string, object]>([
+      ['an allOf that a type list adds a member to', 'definitions', { type: ['string', 'integer'], anyOf: [{}], allOf }],
+      ['a security scheme', 'securityDefinitions', { type: 'basic', ...many(1) }],
+    ])('%s', (_name, field, value) => {
+      const isTooLarge = (count: number) => {
+        const entries = Object.fromEntries(Array.from({ length: count }, (_, i) => [`d${i}`, field === 'definitions' ? { ...value } : value]));
+        return upgradeSwagger2(swagger({ [field]: entries }), { maxEntries: 4500 }).tooLarge === true;
       };
       expect([1, 5, 6].map(isTooLarge)).toEqual([false, false, true]);
     });
