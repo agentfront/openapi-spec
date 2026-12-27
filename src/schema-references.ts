@@ -67,6 +67,9 @@ const DATA_FIELDS: ReadonlySet<string> = new Set(['example', 'examples', 'defaul
 /** Siblings of a `$ref` that only describe: with no other, the target is read as before */
 const DESCRIPTIVE_SIBLINGS: ReadonlySet<string> = new Set(['$ref', 'summary', 'description', 'title', '$comment']);
 
+/** The most members of an `allOf` list that are written out for each of several schemas holding that list */
+const SHARED_MEMBERS_WRITTEN = 64;
+
 /** The position of the value under `key` of a value at `position`; `undefined` for data */
 function childPosition(position: Position, key: string): Position | undefined {
   // A map is keyed by names, which can be any text: a header `x-api-version`, a schema `example`
@@ -89,15 +92,19 @@ function childPosition(position: Position, key: string): Position | undefined {
 
 /**
  * `schema` with a `$ref` that has a keyword beside it other than a description: the reference goes last in `allOf`,
- * so a pointer to a member already there still names it
+ * so a pointer to a member already there still names it. In a document whose schemas share a long list (`written`
+ * holds those met), the list is written out for the first of them; for the others it is one member, which means the
+ * same
  */
-function wrapReference(schema: Record<string, unknown>): void {
+function wrapReference(schema: Record<string, unknown>, written: Set<unknown>): void {
   const ref = ownProperty(schema, '$ref');
   const allOf = ownProperty(schema, 'allOf');
   if (typeof ref !== 'string' || (allOf !== undefined && !Array.isArray(allOf))) return;
   if (Object.keys(schema).every((key) => DESCRIPTIVE_SIBLINGS.has(key) || key.startsWith('x-'))) return;
+  const members: unknown[] = allOf ?? [];
   delete schema['$ref'];
-  schema['allOf'] = [...((allOf as unknown[] | undefined) ?? []), { $ref: ref }];
+  schema['allOf'] = written.has(members) ? [{ allOf: members }, { $ref: ref }] : [...members, { $ref: ref }];
+  if (members.length > SHARED_MEMBERS_WRITTEN) written.add(members);
 }
 
 /**
@@ -110,19 +117,23 @@ function wrapReference(schema: Record<string, unknown>): void {
  * profile has `schemaReferenceSiblings`.
  */
 export function wrapReferenceSiblings(document: unknown): void {
-  const seen = new Set<object>();
+  // By position: an object that a schema and another part of the document hold is read as each
+  const seen: Partial<Record<Position, Set<object>>> = {};
+  const written = new Set<unknown>();
   const pending: Array<{ value: unknown; position: Position }> = [{ value: document, position: 'root' }];
   while (pending.length > 0) {
     const { value, position } = pending.pop()!;
-    if (typeof value !== 'object' || value === null || seen.has(value)) continue;
-    seen.add(value);
+    if (typeof value !== 'object' || value === null) continue;
+    const met = (seen[position] ??= new Set());
+    if (met.has(value)) continue;
+    met.add(value);
     if (Array.isArray(value)) {
       const itemPosition = position === 'schemas' ? 'schema' : position;
       for (const item of value) pending.push({ value: item, position: itemPosition });
       continue;
     }
     const record = value as Record<string, unknown>;
-    if (position === 'schema') wrapReference(record);
+    if (position === 'schema') wrapReference(record, written);
     for (const key of Object.keys(record)) {
       const child = childPosition(position, key);
       if (child !== undefined) pending.push({ value: record[key], position: child });

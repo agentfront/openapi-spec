@@ -83,6 +83,32 @@ describe('wrapReferenceSiblings', () => {
     });
   });
 
+  it('writes a long allOf list that schemas share once, and a short one for each of them', () => {
+    const allOf = (length: number) => Array.from({ length }, () => ({ minLength: 2 }));
+    for (const [length, written] of [[64, true], [65, false]] as const) {
+      const list = allOf(length);
+      const schemas: Record<string, object> = {
+        A: { $ref: '#/x', allOf: list },
+        B: { $ref: '#/y', allOf: list },
+        C: { $ref: '#/z', allOf: allOf(length) },
+      };
+      wrapReferenceSiblings({ components: { schemas } });
+      const spread = [schemas['A'], schemas['B'], schemas['C']].filter((schema: any) => schema.allOf.length === length + 1);
+      expect(spread).toHaveLength(written ? 3 : 2);
+      expect(Object.values(schemas).map((schema: any) => schema.allOf.at(-1))).toEqual([{ $ref: '#/x' }, { $ref: '#/y' }, { $ref: '#/z' }]);
+      if (!written) expect(Object.values(schemas)).toContainEqual({ allOf: [{ allOf: allOf(length) }, { $ref: expect.any(String) }] });
+      expect(list).toEqual(allOf(length));
+    }
+  });
+
+  it('reads an object that a schema and another part hold as a schema, in either order', () => {
+    const wrapped = { allOf: [{ $ref: '#/components/schemas/Code' }], maxLength: 5 };
+    const [before, after] = [{ ...code }, { ...code }];
+    wrapReferenceSiblings({ info: before, components: { schemas: { A: before } } });
+    wrapReferenceSiblings({ components: { schemas: { A: after } }, info: after });
+    expect([before, after]).toEqual([wrapped, wrapped]);
+  });
+
   it('leaves a $ref with only annotations beside it, a reference that is no schema, and data alone', () => {
     const document = {
       components: {
