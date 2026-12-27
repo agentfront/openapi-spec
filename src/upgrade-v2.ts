@@ -27,15 +27,15 @@
  * - **Linear.** Every source object is converted once per context it is used
  *   in: a non-body parameter, a header, an Items Object, a schema and a map
  *   or list of schemas (`properties`, `allOf`, ...) once; a body parameter
- *   once per `consumes` list; a response once per `produces` list. A parameter shared by N operations yields one converted object that
- *   all N reference, when the input shares it (objects are told apart by
- *   identity: a dereferencer that copies each `$ref` target gives N objects,
- *   converted N times and reported as one grouped finding). Nothing recurses: the only unbounded chains (`items` of
- *   Items Objects, nested schemas) are walked with explicit stacks and a seen
- *   set; the pointer of a diagnostic deep in one keeps where the walk
- *   started and its last 32 segments.
- *   A diagnostic about a shared object is reported once, at the first place
- *   it was found.
+ *   once per `consumes` list; a response once per `produces` list. A
+ *   parameter shared by N operations yields one converted object that all N
+ *   reference, when the input shares it (objects are told apart by identity:
+ *   a dereferencer that copies each `$ref` target gives N objects, converted
+ *   N times and reported as one grouped finding). Nothing recurses: the only
+ *   unbounded chains (`items` of Items Objects, nested schemas) are walked
+ *   with explicit stacks and a seen set; the pointer of a diagnostic deep in
+ *   one keeps where the walk started and its last 32 segments. A diagnostic
+ *   about a shared object is reported once, at the first place it was found.
  * - **Order independent.** The output does not depend on the order of an
  *   object's fields; maps (paths, responses, definitions, ...) keep their
  *   order.

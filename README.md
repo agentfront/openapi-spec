@@ -28,7 +28,7 @@
 - **Kept up to date automatically.** A weekly [spec watch](#how-it-stays-up-to-date) compares the pinned official sources with [spec.openapis.org](https://spec.openapis.org/oas/) and the [OAI repository](https://github.com/OAI/OpenAPI-Specification), and opens an issue when a new schema iteration, release or version branch appears. It has already flagged OpenAPI 3.3 development (`v3.3-dev`).
 - **Reader types for real documents.** Enumerations stay open (`'query' | 'header' | (string & {})`), there are no index signatures that would reject your own interfaces, and `x-` extensions are read through `WithExtensions`.
 - **More than types.** Detect a document's version and what it allows, list its operations the way that version defines them, and upgrade Swagger 2.0 to OpenAPI 3.0.3.
-- **Safe on untrusted input.** Document keys are read as own properties only, so `__proto__` and `constructor` are just keys. The converter never throws and never mutates its input. It runs in linear time with explicit stacks and a bounded output size, so one small document can't exhaust memory. Messages and JSON Pointers escape control and invisible characters.
+- **Safe on untrusted input.** Document keys are read as own properties only, so `__proto__` and `constructor` are just keys. The converter never throws and never mutates its input. It runs in linear time with explicit stacks and a bounded output size, so one small document can't exhaust memory. Messages and JSON Pointers escape control, bidirectional, format and invisible characters; `escapeUnsafeCharacters` does it for text of your own.
 - **Zero runtime dependencies.** CommonJS and ESM builds, declarations included, `sideEffects: false`, Node.js 22.19 or newer.
 
 ## Install

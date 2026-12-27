@@ -184,9 +184,11 @@ function escapeCharacter(character: string): string {
  * `text` with each unsafe character (see `UNSAFE_CHARACTER_CLASS`) and each
  * lone surrogate replaced by its `\uXXXX` escape, so what is shown of it is
  * all it holds and no newline or terminal escape sequence reaches a log. A
- * character past U+FFFF is two escapes, as in JSON. Ordinary text, emoji
- * included, comes back unchanged. For a caller that puts document text into a
- * message of its own; the functions of this module do it themselves.
+ * character past U+FFFF is two escapes, as in JSON. Ordinary text comes back
+ * unchanged, and so does an emoji, a flag or a keycap; the zero width joiner
+ * between the parts of a joined emoji is written as its escape. For a caller
+ * that puts document text into a message of its own; the functions of this
+ * module do it themselves.
  */
 export function escapeUnsafeCharacters(text: string): string {
   return text.replace(UNSAFE_CHARACTERS, escapeCharacter);
