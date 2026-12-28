@@ -168,9 +168,9 @@ const UNSAFE_CHARACTER =
 
 const UNSAFE_CHARACTERS = new RegExp(UNSAFE_CHARACTER, 'gu');
 
-/** What a JSON Pointer segment does not hold as written; group 1, among all its characters. */
+/** What a JSON Pointer segment does not hold as written; group 1, among all its characters, a keycap as one. */
 const POINTER_ESCAPES = new RegExp(`[~/]|${UNSAFE_CHARACTER}`, 'gu');
-const POINTER_CHARACTERS = new RegExp(`([~/]|${UNSAFE_CHARACTER})|[^]`, 'gu');
+const POINTER_CHARACTERS = new RegExp(`([~/]|${UNSAFE_CHARACTER})|[0-9#*]\\ufe0f\\u20e3|[^]`, 'gu');
 
 /** `character` by the number of each of its UTF-16 code units, as JSON writes them: `\u200b`, `\udb40\udc41`. */
 function escapeCharacter(character: string): string {
@@ -218,7 +218,8 @@ const escapePointerCharacter = (character: string): string =>
  *   surrogates, become `\uXXXX` (`\u000d` for a carriage return; see
  *   `escapeUnsafeCharacters`);
  * - an escaped segment longer than `MAX_POINTER_SEGMENT_LENGTH` is cut there
- *   (never inside an escape) and `POINTER_TRUNCATION_MARKER` appended.
+ *   (never inside an escape or a keycap) and `POINTER_TRUNCATION_MARKER`
+ *   appended.
  *
  * A segment of ordinary text is returned exactly as RFC 6901 escapes it, so
  * its pointer resolves. A pointer holding a cut or `\u`-escaped segment is for

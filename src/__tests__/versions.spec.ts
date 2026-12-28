@@ -745,6 +745,16 @@ describe('diagnostic helpers', () => {
     expect(escapePointerSegment(`/~${'a'.repeat(300)}`)).toBe(`~1~0${'a'.repeat(252)}...(truncated)`);
   });
 
+  it('cuts a long segment before a keycap that does not fit, so a longer pointer begins with a shorter one', () => {
+    const keycap = '1\ufe0f\u20e3';
+    expect(escapePointerSegment(`${'a'.repeat(253)}${keycap}b`)).toBe(`${'a'.repeat(253)}${keycap}...(truncated)`);
+    for (const padding of [254, 255, 256]) {
+      const segment = 'a'.repeat(padding) + keycap;
+      expect(escapePointerSegment(segment)).toBe(`${'a'.repeat(padding)}...(truncated)`);
+      expect(appendPointer(jsonPointer(segment), 'get')).toBe(jsonPointer(segment, 'get'));
+    }
+  });
+
   it('bounds the work and the output for a huge segment', () => {
     const started = Date.now();
     const escaped = escapePointerSegment('\u0000'.repeat(10_000_000));
