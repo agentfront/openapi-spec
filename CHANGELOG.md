@@ -1,16 +1,17 @@
 ## [1.1.0] - 2026-12-28
 
 ### Added
-- Single-run schema conversion for shared schemas.
+- `escapeUnsafeCharacters(text)` writes the characters a terminal obeys or a reader cannot see, and lone surrogates, as `\uXXXX`. For document text in a message of your own.
 
 ### Changed
-- Enhanced Swagger 2.0 conversion logic and diagnostics.
+- `describeValue`, `jsonPointer` and `appendPointer` escape every control, format, separator and invisible character, also those past U+FFFF: a soft hyphen, tag characters and fillers were shown as nothing. An emoji, the flag of a country and a keycap stay as they are. `UNSAFE_CHARACTER_CLASS` holds the characters up to U+FFFF.
+- A Swagger 2.0 response key that is no status from 100 to 599 is not converted, with `SWAGGER_NOT_CONVERTED`. OpenAPI 3.0 has no such key.
+- `upgradeSwagger2` converts a map or list of schemas once, however many schemas share it, and the results share it too. What is written out again for each schema counts towards the 1,000,000 entries of a conversion.
+- Where many schemas share an `allOf` of more than 64 members beside a `$ref`, the list stays shared, as one nested member. It means the same.
 
 ### Fixed
-- Fixed Swagger 2.0 conversion to accurately count read objects.
-
-### Security
-- Integrated security tests with new configurations.
+- `wrapReferenceSiblings` keeps the keywords beside a `$ref` in a schema whose name starts with `x-`.
+- `securitySchemeProblem`, `pathTemplateNames` and `appendPointer` answer for a value of any type.
 
 ## [1.0.1] - 2026-12-26
 
