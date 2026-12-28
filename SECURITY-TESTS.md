@@ -35,13 +35,19 @@ A document is not trusted; the program that calls the library is. Test names car
 | 2. Converting | A Swagger 2.0 document is converted within a budget that counts every value created, also those that objects of the document share. | `src/upgrade-v2.ts` |
 | 3. Findings | What is found is counted before it is written down, and the text of a document reaches a finding bounded and escaped. | `src/diagnostics.ts` |
 
-The table of categories, with the invariant each one protects, is added here once the release that carries their fixes is out (see `SECURITY.md`).
+The categories, with the layer that owns each one and what its tests hold it to:
+
+| Category | Layer | What holds |
+| --- | --- | --- |
+| `ATK-READ` | 1 | References, versions and response keys are read as the specification says, and any value gets an answer. |
+| `ATK-CONVERT` | 2 | Converting a Swagger 2.0 document costs what its size says, whatever its objects share. |
+| `ATK-ESCAPE` | 3 | Text of a document in a finding shows every character it holds, and none that a terminal obeys. |
 
 ## Rules for changing the library
 
 1. **A fix comes with its test.** Write the test first and watch it fail against the unfixed code, then fix. A test that passes before the fix is not testing the fix.
 2. **Test the layer that owns the property.** A limit in one exported function is not a limit in another: assert the property on every entry point that does the work.
-3. **Put the test in its category.** A new class of weakness gets a new `ATK-<CODE>`.
+3. **Put the test in its category.** A new class of weakness gets a new `ATK-<CODE>` and a row in the table above.
 4. **Prefer invariants to exploits.** A test that states what a secure library answers keeps working as a regression test after the particular path is closed.
 5. **Cover the breadth, not the one spelling that was reported:** every version, every format and every entry point the invariant applies to.
 6. **A test that holds an attempt goes to the submodule,** never to `src/` or `e2e/`. Commit there first, then move the submodule entry in the same pull request as the change it tests (`git add security-tests`). Nothing from the submodule is quoted in a public place.
