@@ -625,6 +625,23 @@ describe('upgradeSwagger2: servers', () => {
       expect(Object.values(result.doc.paths).every((item: any) => item.get.servers === undefined)).toBe(true);
     });
 
+    it('that several operations share give each its servers, and are reported at each place', () => {
+      const schemes = ['HTTP', 'ws', 'ftp', 'https'];
+      const paths = { '/a': { get: operation({ schemes }), put: operation({ schemes }) }, '/b': { get: operation({ schemes: ['https'] }) } };
+      const { doc, diagnostics } = run(swagger({ paths }));
+
+      const servers = [{ url: 'http://api.example.com' }, { url: 'https://api.example.com' }];
+      expect(doc.paths['/a'].get.servers).toEqual(servers);
+      expect(doc.paths['/a'].put.servers).toEqual(servers);
+      expect(doc.paths['/a'].put.servers).not.toBe(doc.paths['/a'].get.servers);
+      expect(doc.paths['/b'].get.servers).toBeUndefined();
+      const places = ' (in 2 places: /paths/~1a/get/schemes, /paths/~1a/put/schemes)';
+      expect(diagnostics.map((d) => [d.code, d.path, d.message.endsWith(places)])).toEqual([
+        [C.SWAGGER_INVALID_VALUE, '/paths/~1a/get/schemes', true],
+        [C.SWAGGER_NOT_CONVERTED, '/paths/~1a/get/schemes', true],
+      ]);
+    });
+
     it('are ignored when not a list', () => {
       const result = run(withOperation(operation({ schemes: 'http' })));
 
@@ -1740,6 +1757,32 @@ describe('upgradeSwagger2: responses', () => {
     expect(responseOf({ description: 'none' }).response).toEqual({ description: 'none' });
   });
 
+  it('are not converted for a key that is no status code, which OpenAPI 3.0 has no place for', () => {
+    const responses = { 200: ok, 600: ok, '099': ok, 999: ok, default: ok, '4XX': ok, 20: ok, 'x-r': 1 };
+    const result = run(withOperation(operation({ responses })));
+
+    expect(postOf(result).responses).toEqual({ 200: ok, default: ok, '4XX': ok, 20: ok, 'x-r': 1 });
+    expect(result.diagnostics).toEqual([
+      {
+        severity: 'warning',
+        code: C.SWAGGER_NOT_CONVERTED,
+        message:
+          'The response "600" is for no HTTP status code (100 to 599), and OpenAPI 3.0 has no place for it; it is not ' +
+          'converted (in 3 places: /paths/~1x/post/responses/600, /paths/~1x/post/responses/999, /paths/~1x/post/responses/099)',
+        path: '/paths/~1x/post/responses/600',
+      },
+    ]);
+  });
+
+  it('match an examples map that several responses share for each of them', () => {
+    const examples = { 'TEXT/PLAIN; charset=utf-8': 'a', 'text/plain': 'b' };
+    const responses = { 200: { description: 'one', examples }, 201: { description: 'two', examples } };
+    const result = run(withOperation(operation({ responses, produces: ['text/plain;v=1'] })));
+
+    const content = { 'text/plain;v=1': { example: 'a' } };
+    expect(postOf(result).responses).toEqual({ 200: { description: 'one', content }, 201: { description: 'two', content } });
+  });
+
   it('report examples for media types the operation does not produce', () => {
     const { response, diagnostics } = responseOf(
       {
@@ -2378,6 +2421,50 @@ describe('upgradeSwagger2: schemas', () => {
     expect(diagnostics.map((d) => d.path)).toEqual(['/definitions/A/properties/t/items']);
   });
 
+  it.each<[string, (value: any) => Record<string, unknown>, unknown, unknown]>([
+    ['a properties map', (properties) => ({ properties }), { a: { type: 'file' }, b: 5 }, { a: { type: 'string', format: 'binary' }, b: 5 }],
+    ['an allOf list', (allOf) => ({ allOf }), [{ type: 'file' }, 5], [{ type: 'string', format: 'binary' }, 5]],
+    ['an anyOf list', (anyOf) => ({ anyOf }), [{ type: 'file' }], [{ type: 'string', format: 'binary' }]],
+    ['a oneOf list', (oneOf) => ({ oneOf }), [{ type: 'file' }], [{ type: 'string', format: 'binary' }]],
+  ])('convert %s that several schemas share once, whichever definition has it', (_name, make, shared, converted) => {
+    const { schemas } = definitionsOf({
+      A: make(shared),
+      B: { items: { ...make(shared), 'x-nullable': true }, not: make(shared) },
+    });
+
+    expect(schemas).toEqual({ A: make(converted), B: { items: { ...make(converted), nullable: true }, not: make(converted) } });
+    const [keyword] = Object.keys(make(shared));
+    expect(schemas.A[keyword]).not.toBe(shared);
+    expect(schemas.B.items[keyword]).toBe(schemas.A[keyword]);
+    expect(schemas.B.not[keyword]).toBe(schemas.A[keyword]);
+  });
+
+  it('keep a map of schemas that do not change where no schema having it changes', () => {
+    const properties = { a: { type: 'string' } };
+    const { schemas } = definitionsOf({ A: { properties }, B: { properties, discriminator: 'a' }, C: { properties } });
+
+    expect(schemas.A.properties).toBe(properties);
+    expect(schemas.C.properties).toBe(properties);
+    expect(schemas.B.properties).toEqual(properties);
+    expect(schemas.B.properties).not.toBe(properties);
+  });
+
+  it('read a type list that several schemas share once, and report it for each of them', () => {
+    const type = ['string', 'null', 'integer', 'string', 5];
+    const { schemas, diagnostics } = definitionsOf({ A: { type }, B: { type, nullable: false }, C: { type, anyOf: [{}] } });
+    const alternatives = [{ type: 'string', nullable: true }, { type: 'integer' }];
+
+    expect(schemas).toEqual({
+      A: { anyOf: alternatives },
+      B: { anyOf: alternatives, nullable: false },
+      C: { anyOf: [{}], allOf: [{ anyOf: alternatives }] },
+    });
+    expect(diagnostics.map((d) => d.message)).toEqual([
+      '`type` lists values that are not type names; they are ignored (in 3 places: /definitions/A/type, ' +
+        '/definitions/B/type, /definitions/C/type)',
+    ]);
+  });
+
   it('leave subschema slots that hold no schema as they are', () => {
     const schema = {
       discriminator: 'k',
@@ -2783,6 +2870,18 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
       };
       expect([1, 5, 6].map(isTooLarge)).toEqual([false, false, true]);
     });
+
+    const allOf = Array.from({ length: 1000 }, () => ({}));
+    it.each<[string, string, object]>([
+      ['an allOf that a type list adds a member to', 'definitions', { type: ['string', 'integer'], anyOf: [{}], allOf }],
+      ['a security scheme', 'securityDefinitions', { type: 'basic', ...many(1) }],
+    ])('%s', (_name, field, value) => {
+      const isTooLarge = (count: number) => {
+        const entries = Object.fromEntries(Array.from({ length: count }, (_, i) => [`d${i}`, field === 'definitions' ? { ...value } : value]));
+        return upgradeSwagger2(swagger({ [field]: entries }), { maxEntries: 4500 }).tooLarge === true;
+      };
+      expect([1, 5, 6].map(isTooLarge)).toEqual([false, false, true]);
+    });
   });
 
   it('reads null or malformed options as absent', () => {
@@ -2843,6 +2942,52 @@ describe('upgradeSwagger2: bounded output (review round 2)', () => {
     expect(long.diagnostics).toHaveLength(1);
     expect(long.diagnostics[0].message).toContain(`${'k'.repeat(240)}`);
     expect(long.diagnostics[0].message).toMatch(/k\.\.\., \/paths\//);
+  });
+});
+
+describe('upgradeSwagger2: what the result shares with the document', () => {
+  it('attaches what the converted objects hold by reference', () => {
+    const scopes = { read: 'Read pets' };
+    const extension = { a: 1 };
+    const document = swagger({
+      securityDefinitions: { o: { type: 'oauth2', flow: 'password', tokenUrl: 'u', scopes, 'x-s': extension } },
+      security: [{ o: ['read'] }],
+      tags: [{ name: 't' }],
+      externalDocs: { url: 'u' },
+      paths: { '/x': { post: operation({ 'x-o': extension }) } },
+    });
+    const { doc } = run(document);
+
+    expect(doc.components.securitySchemes.o.flows.password.scopes).toBe(scopes);
+    expect(doc.components.securitySchemes.o['x-s']).toBe(extension);
+    expect(doc.paths['/x'].post['x-o']).toBe(extension);
+    for (const field of ['info', 'security', 'tags', 'externalDocs']) expect(doc[field]).toBe(document[field]);
+  });
+});
+
+describe('upgradeSwagger2: the places of a finding', () => {
+  it.each([
+    [1, ''],
+    [2, ' (in 2 places: P0, P1)'],
+    [3, ' (in 3 places: P0, P1, P2)'],
+    [4, ' (in 4 places: P0, P1, P2 and 1 more)'],
+  ])('lists the first three of %i, wherever they are in a schema', (count, places) => {
+    const schema: Record<string, any> = { type: 'object', properties: {} };
+    for (let index = 0; index < count; index++) schema['properties'][`p${index}`] = { items: { items: [{}] } };
+    const { diagnostics } = run(swagger({ definitions: { 'a/b': { allOf: [{}, schema] } } }));
+
+    // The walk takes the last property first
+    const place = (index: number) => `/definitions/a~1b/allOf/1/properties/p${count - 1 - index}/items/items`;
+    expect(diagnostics).toEqual([
+      {
+        severity: 'warning',
+        code: C.SWAGGER_NOT_CONVERTED,
+        message:
+          '`items` lists one schema per position (a tuple), which OpenAPI 3.0 cannot express; any item is accepted (`items: {}`)' +
+          places.replace(/P(\d)/g, (_match, index) => place(Number(index))),
+        path: place(0),
+      },
+    ]);
   });
 });
 

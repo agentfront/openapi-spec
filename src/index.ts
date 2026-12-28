@@ -21,6 +21,7 @@ export {
   describeValue,
   diagnosticKey,
   escapePointerSegment,
+  escapeUnsafeCharacters,
   jsonPointer,
 } from './diagnostics';
 export type { SpecDiagnostic, SpecDiagnosticCode, SpecDiagnosticSeverity } from './diagnostics';

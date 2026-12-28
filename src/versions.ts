@@ -450,7 +450,9 @@ export function securitySchemeProblem(
   scheme: Record<string, unknown>,
   profile: SpecProfile,
 ): { field: 'type' | 'in' | 'name'; problem: string } | undefined {
-  const { type, in: location, name } = scheme;
+  const type = ownProperty(scheme, 'type');
+  const location = ownProperty(scheme, 'in');
+  const name = ownProperty(scheme, 'name');
   if (typeof type !== 'string' || !profile.securitySchemeTypes.includes(type)) {
     return {
       field: 'type',

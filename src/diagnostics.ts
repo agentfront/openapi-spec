@@ -125,27 +125,77 @@ export type SpecDiagnosticCode = (typeof SPEC_DIAGNOSTIC_CODES)[keyof typeof SPE
 
 /**
  * The characters never put raw into a diagnostic or a message, as a regular
- * expression character class: C0 controls, DEL and C1 controls (which include
- * the single-byte CSI terminals act on), the line and paragraph separators,
- * the bidirectional formatting characters (U+061C, U+200E, U+200F,
- * U+202A-U+202E, U+2066-U+2069) and the invisible ones (U+200B-U+200D,
- * U+2060, U+FEFF). A string, so no compiler turns an escaped U+2028 into a
- * raw line separator, which would end a regular expression literal.
+ * expression character class: every character up to U+FFFF that Unicode gives
+ * one of these properties, so none that a terminal or a log obeys and none
+ * that a reader cannot see:
+ *
+ * - `General_Category` `Cc` (C0 controls, DEL and C1 controls, which include
+ *   the single-byte CSI terminals act on), `Zl` and `Zp` (the line and
+ *   paragraph separators) and `Cf` (format characters: bidirectional ones,
+ *   zero width ones, the soft hyphen, ...);
+ * - `Default_Ignorable_Code_Point` (shown as nothing: fillers, variation
+ *   selectors, ...).
+ *
+ * Letters, marks, digits, punctuation, symbols and spaces have none of them.
+ * The characters past U+FFFF with one of them cannot be in a class of an
+ * expression without the `u` flag: `escapeUnsafeCharacters` replaces those
+ * too, and leaves the variation selector of an emoji, which this class holds.
+ * A string, so no compiler turns an escaped U+2028 into a raw line separator,
+ * which would end a regular expression literal.
  */
 export const UNSAFE_CHARACTER_CLASS =
-  '\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff';
+  '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890\\u0891\\u08e2\\u115f\\u1160' +
+  '\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0' +
+  '\\ufff0-\\ufffb';
 
-const UNSAFE_CHARACTERS = new RegExp(`[${UNSAFE_CHARACTER_CLASS}]`, 'g');
+/**
+ * The characters past U+FFFF with those properties, for an expression with
+ * the `u` flag: format controls of Kaithi, Egyptian hieroglyphs, shorthand
+ * and musical notation, and U+E0000-U+E0FFF (tag characters, which write
+ * text nobody sees, and more variation selectors).
+ */
+const UNSAFE_SUPPLEMENTARY_CLASS =
+  '\\u{110bd}\\u{110cd}\\u{13430}-\\u{1343f}\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}';
 
-/** One UTF-16 code unit that is unsafe, or a surrogate (a lone one, once pairs are taken out). */
-const UNSAFE_CODE_UNIT = new RegExp(`[${UNSAFE_CHARACTER_CLASS}\\ud800-\\udfff]`);
+/**
+ * One unsafe character, or a surrogate without its other half. Not the
+ * variation selector that makes an emoji of the character before it (a
+ * heart, a keycap): without it that character looks different.
+ */
+const UNSAFE_CHARACTER =
+  `[${UNSAFE_CHARACTER_CLASS}${UNSAFE_SUPPLEMENTARY_CLASS}\\ud800-\\udfff]` +
+  '(?<!\\p{Extended_Pictographic}[\\ufe0e\\ufe0f]|[0-9#*]\\ufe0f(?=\\u20e3))';
 
-const escapeCodeUnit = (character: string): string =>
-  `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`;
+const UNSAFE_CHARACTERS = new RegExp(UNSAFE_CHARACTER, 'gu');
 
-/** Replaces each unsafe character of `text` by its `\uXXXX` escape. */
-function escapeUnsafeCharacters(text: string): string {
-  return text.replace(UNSAFE_CHARACTERS, escapeCodeUnit);
+/** What a JSON Pointer segment does not hold as written; group 1, among all its characters, a keycap as one. */
+const POINTER_ESCAPES = new RegExp(`[~/]|${UNSAFE_CHARACTER}`, 'gu');
+const POINTER_CHARACTERS = new RegExp(`([~/]|${UNSAFE_CHARACTER})|[0-9#*]\\ufe0f\\u20e3|[^]`, 'gu');
+
+/** `character` by the number of each of its UTF-16 code units, as JSON writes them: `\u200b`, `\udb40\udc41`. */
+function escapeCharacter(character: string): string {
+  let escaped = '';
+  for (let index = 0; index < character.length; index++) {
+    escaped += `\\u${character.charCodeAt(index).toString(16).padStart(4, '0')}`;
+  }
+  return escaped;
+}
+
+/**
+ * `text` with each unsafe character (see `UNSAFE_CHARACTER_CLASS`) and each
+ * lone surrogate replaced by its `\uXXXX` escape, so what is shown of it is
+ * all it holds and no newline or terminal escape sequence reaches a log. A
+ * character past U+FFFF is two escapes, as in JSON. Letters, marks, digits and
+ * punctuation of every script come back unchanged, and so does an emoji, the
+ * flag of a country or a keycap. Characters a reader does not see are escaped
+ * in ordinary text too: a soft hyphen, the zero width joiner (in Persian, or
+ * between the parts of a joined emoji), the variation selector of an ideograph
+ * and the tag characters in the flags of England, Scotland and Wales. For a
+ * caller that puts document text into a message of its own; the functions of
+ * this module do it themselves.
+ */
+export function escapeUnsafeCharacters(text: string): string {
+  return text.replace(UNSAFE_CHARACTERS, escapeCharacter);
 }
 
 /** Longest escaped pointer segment kept before it is cut; see `escapePointerSegment`. */
@@ -154,6 +204,9 @@ export const MAX_POINTER_SEGMENT_LENGTH = 256;
 /** Appended to a pointer segment that was cut. Holds neither `/` nor `~`. */
 export const POINTER_TRUNCATION_MARKER = '...(truncated)';
 
+const escapePointerCharacter = (character: string): string =>
+  character === '~' ? '~0' : character === '/' ? '~1' : escapeCharacter(character);
+
 /**
  * Escapes one JSON Pointer reference token (RFC 6901 section 3): `~` becomes
  * `~0` and `/` becomes `~1`.
@@ -161,10 +214,12 @@ export const POINTER_TRUNCATION_MARKER = '...(truncated)';
  * The segment usually comes from the document, so it is also made safe to
  * display:
  *
- * - control, separator and bidirectional formatting characters, and lone
- *   surrogates, become `\uXXXX` (`\u000d` for a carriage return);
+ * - control, separator, format and invisible characters, and lone
+ *   surrogates, become `\uXXXX` (`\u000d` for a carriage return; see
+ *   `escapeUnsafeCharacters`);
  * - an escaped segment longer than `MAX_POINTER_SEGMENT_LENGTH` is cut there
- *   (never inside an escape) and `POINTER_TRUNCATION_MARKER` appended.
+ *   (never inside an escape or a keycap) and `POINTER_TRUNCATION_MARKER`
+ *   appended.
  *
  * A segment of ordinary text is returned exactly as RFC 6901 escapes it, so
  * its pointer resolves. A pointer holding a cut or `\u`-escaped segment is for
@@ -175,27 +230,17 @@ export const POINTER_TRUNCATION_MARKER = '...(truncated)';
  */
 export function escapePointerSegment(segment: string | number): string {
   const text = String(segment);
-  let escaped = '';
-  let index = 0;
-  while (index < text.length) {
-    const code = text.charCodeAt(index);
-    const next = text.charCodeAt(index + 1);
-    // A surrogate pair is one character, kept whole
-    const width = code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1;
-    const character = text.slice(index, index + width);
-    const unit =
-      character === '~'
-        ? '~0'
-        : character === '/'
-          ? '~1'
-          : width === 1 && UNSAFE_CODE_UNIT.test(character)
-            ? escapeCodeUnit(character)
-            : character;
-    if (escaped.length + unit.length > MAX_POINTER_SEGMENT_LENGTH) return escaped + POINTER_TRUNCATION_MARKER;
-    escaped += unit;
-    index += width;
+  // A character is never shorter escaped, so what is kept needs no more of the text than this
+  const start = text.slice(0, MAX_POINTER_SEGMENT_LENGTH + 2);
+  const escaped = start.replace(POINTER_ESCAPES, escapePointerCharacter);
+  if (start.length === text.length && escaped.length <= MAX_POINTER_SEGMENT_LENGTH) return escaped;
+  let kept = '';
+  for (const [character, special] of start.matchAll(POINTER_CHARACTERS)) {
+    const unit = special === undefined ? character : escapePointerCharacter(character);
+    if (kept.length + unit.length > MAX_POINTER_SEGMENT_LENGTH) break;
+    kept += unit;
   }
-  return escaped;
+  return kept + POINTER_TRUNCATION_MARKER;
 }
 
 /**
@@ -210,10 +255,11 @@ export function jsonPointer(...segments: ReadonlyArray<string | number>): string
 /**
  * Extends the pointer `base` with unescaped segments. `base` is expected to
  * come from `jsonPointer`/`appendPointer`; it is not re-escaped or cut, but
- * any unsafe character in it is still replaced by its `\uXXXX` escape.
+ * any unsafe character in it is still replaced by its `\uXXXX` escape. A
+ * `base` that is no string is the document root.
  */
 export function appendPointer(base: string, ...segments: ReadonlyArray<string | number>): string {
-  return escapeUnsafeCharacters(base) + jsonPointer(...segments);
+  return (typeof base === 'string' ? escapeUnsafeCharacters(base) : '') + jsonPointer(...segments);
 }
 
 /** Longest stretch of a document string `describeValue` quotes by default. */
@@ -223,8 +269,8 @@ export const DESCRIBED_VALUE_MAX_LENGTH = 64;
  * Describes a document value for a message without pasting arbitrary content
  * into it: a string is cut to `maxLength` characters, quoted as JSON (so
  * control characters are escaped), and any remaining unsafe character (DEL,
- * C1 controls, separators, bidirectional formatting) is `\uXXXX`-escaped; an
- * object or array is named, not printed.
+ * C1 controls, separators, format and invisible characters) is
+ * `\uXXXX`-escaped; an object or array is named, not printed.
  */
 export function describeValue(value: unknown, maxLength: number = DESCRIBED_VALUE_MAX_LENGTH): string {
   switch (typeof value) {
@@ -280,7 +326,10 @@ function hash64(text: string): string {
  * characters, then `#`, its length in base 36 and a 64-bit hash of the whole
  * (at most 448 + 1 + 6 + 1 + 16 = 472 characters for any JavaScript string).
  * Two different long diagnostics share a key only if they agree on those 448
- * characters and the length and their hashes collide.
+ * characters and the length and their hashes collide. The hash is not
+ * cryptographic: whoever writes a document can make two of its own long texts
+ * share a key, so a key tells findings (or the names of one document) apart
+ * and decides nothing between documents that do not trust each other.
  */
 export function diagnosticKey(diagnostic: SpecDiagnostic): string {
   const full = JSON.stringify([diagnostic.severity, diagnostic.code, diagnostic.path ?? null, diagnostic.message]);

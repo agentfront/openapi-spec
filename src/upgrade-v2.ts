@@ -13,24 +13,29 @@
  * - **Total.** It never throws. A value of the wrong kind is reported
  *   (`SWAGGER_INVALID_VALUE`) and skipped; every lossy or impossible
  *   conversion is a diagnostic whose code is in `SPEC_DIAGNOSTIC_CODES`.
+ *   That is for every value a parser of JSON or YAML gives, cycles included:
+ *   what a getter or a Proxy of the caller throws when it is read is thrown.
  * - **Pure.** The input is never mutated. Root, path items, operations,
  *   parameters, request bodies, responses, headers and security schemes are
- *   new objects. Schema Objects, examples, defaults, enums, `info`, `tags`,
- *   `externalDocs` and security requirements are attached by reference, so
- *   sharing and cycles survive; only a schema that must change shape (below)
- *   is replaced by a new object, and so is each schema that leads to one.
+ *   new objects. What they hold is attached by reference: Schema Objects,
+ *   examples, defaults, enums, `info`, `tags`, `externalDocs`, security
+ *   requirements, the `scopes` of a security scheme and the value of every
+ *   `x-` extension. So sharing and cycles survive, and a caller that changes
+ *   the result in place copies it first. Only a schema that must change shape
+ *   (below) is replaced by a new object, and so is each schema that leads to
+ *   one.
  * - **Linear.** Every source object is converted once per context it is used
- *   in: a non-body parameter, a header, an Items Object and a schema once; a
- *   body parameter once per `consumes` list; a response once per `produces`
- *   list. A parameter shared by N operations yields one converted object that
- *   all N reference, when the input shares it (objects are told apart by
- *   identity: a dereferencer that copies each `$ref` target gives N objects,
- *   converted N times and reported as one grouped finding). Nothing recurses: the only unbounded chains (`items` of
- *   Items Objects, nested schemas) are walked with explicit stacks and a seen
- *   set; the pointer of a diagnostic deep in one keeps where the walk
- *   started and its last 32 segments.
- *   A diagnostic about a shared object is reported once, at the first place
- *   it was found.
+ *   in: a non-body parameter, a header, an Items Object, a schema and a map
+ *   or list of schemas (`properties`, `allOf`, ...) once; a body parameter
+ *   once per `consumes` list; a response once per `produces` list. A
+ *   parameter shared by N operations yields one converted object that all N
+ *   reference, when the input shares it (objects are told apart by identity:
+ *   a dereferencer that copies each `$ref` target gives N objects, converted
+ *   N times and reported as one grouped finding). Nothing recurses: the only
+ *   unbounded chains (`items` of Items Objects, nested schemas) are walked
+ *   with explicit stacks and a seen set; the pointer of a diagnostic deep in
+ *   one keeps where the walk started and its last 32 segments. A diagnostic
+ *   about a shared object is reported once, at the first place it was found.
  * - **Order independent.** The output does not depend on the order of an
  *   object's fields; maps (paths, responses, definitions, ...) keep their
  *   order.
@@ -405,24 +410,21 @@ const MAX_TRAIL_SEGMENTS = 32;
  * step, turned into a JSON Pointer only when a diagnostic needs one.
  */
 interface Trail {
-  /** Pointer (already escaped) the chain starts from. */
-  readonly root: string;
+  /** What the chain starts from: a pointer (already escaped), or the shallow chain a walk of any depth starts at. */
+  readonly start: string | Trail;
   readonly parent: Trail | undefined;
   readonly segment: string | number;
 }
 
-const rootTrail = (pointer: string): Trail => ({ root: pointer, parent: undefined, segment: '' });
+const rootTrail = (start: string | Trail): Trail => ({ start, parent: undefined, segment: '' });
 
-const childTrail = (parent: Trail, segment: string | number): Trail => ({ root: parent.root, parent, segment });
-
-/** `trail` as the root of a new chain: its pointer is computed once (it is shallow), deeper segments hang below. */
-const anchorTrail = (trail: Trail): Trail => rootTrail(trailPointer(trail));
+const childTrail = (parent: Trail, segment: string | number): Trail => ({ start: parent.start, parent, segment });
 
 /**
  * The pointer of `trail`, keeping at most its last `MAX_TRAIL_SEGMENTS`
- * segments below its root. Walks that can go arbitrarily deep (a schema
- * graph, an Items chain) start from `anchorTrail`, so a cut pointer still
- * names where the walk started.
+ * segments below its start. A walk that can go arbitrarily deep (a schema
+ * graph, an Items chain) starts a chain of its own at the place it is made
+ * from, so a cut pointer still names where the walk started.
  */
 function trailPointer(trail: Trail): string {
   const segments: Array<string | number> = [];
@@ -432,11 +434,11 @@ function trailPointer(trail: Trail): string {
     node = node.parent;
   }
   segments.reverse();
+  const start = typeof trail.start === 'string' ? trail.start : trailPointer(trail.start);
   return node.parent === undefined
-    ? appendPointer(trail.root, ...segments)
-    : appendPointer(trail.root, POINTER_TRUNCATION_MARKER, ...segments);
+    ? appendPointer(start, ...segments)
+    : appendPointer(start, POINTER_TRUNCATION_MARKER, ...segments);
 }
-
 
 /** Copies `key` from `source` to `target` when `source` owns it with a value. */
 function copyField(source: SpecRecord, target: SpecRecord, key: string): void {
@@ -596,6 +598,19 @@ interface ResponseParts {
   readonly extensions: SpecRecord;
 }
 
+/** The `ResponseParts.exampleKeys` of a response without examples. */
+const NO_EXAMPLE_KEYS: ReadonlyMap<string, string> = new Map();
+
+/** A response key Swagger 2.0 allows (any three digits) and OpenAPI 3.0 does not: it has the status codes 100 to 599. */
+const NO_STATUS_CODE = /^[06-9][0-9]{2}$/;
+
+/** What a `schemes` list says, and what is reported at each place that has it. */
+interface SchemeList {
+  /** `http` and `https`, in the order written. */
+  readonly schemes: readonly string[];
+  readonly findings: ReadonlyArray<{ readonly code: string; readonly message: string }>;
+}
+
 /** What `serverUrls` builds from: the validated root fields. */
 interface ServerBase {
   readonly host: string | undefined;
@@ -612,8 +627,9 @@ class Swagger2Upgrader {
   private readonly diagnostics: SpecDiagnostic[] = [];
   /** Findings by code, severity and kind: each kind is one diagnostic, however often it is found. */
   private readonly groups = new Map<string, FindingGroup>();
-  private readonly schemas = new SchemaRewriter((severity, code, message, trail) =>
-    this.report(severity, code, message, trail),
+  private readonly schemas = new SchemaRewriter(
+    (severity, code, message, trail) => this.report(severity, code, message, trail),
+    (value) => this.chargeAgain(value),
   );
   private readonly origin: { scheme: string; authority: string } | undefined;
   /** Entries created so far in content, encoding, header and form-property maps, and those that were read again. */
@@ -632,6 +648,10 @@ class Swagger2Upgrader {
     produces: { key: {}, field: 'produces', types: [JSON_MEDIA_TYPE], essences: [JSON_MEDIA_TYPE], declared: false },
   };
   private readonly assumedReported = new Set<'consumes' | 'produces'>();
+  /** What each `schemes` list says, by source array. */
+  private readonly schemeLists = new Map<unknown[], SchemeList>();
+  /** The server URLs of an operation, by its schemes; `undefined` where they are the root's. */
+  private readonly operationUrls = new Map<string, readonly string[] | undefined>();
   /** Whether an operation's `schemes` was reported as inapplicable (once per document). */
   private relativeSchemesReported = false;
 
@@ -645,6 +665,8 @@ class Swagger2Upgrader {
   private readonly itemsSchemas = new Map<object, SpecRecord>();
   private readonly headers = new Map<object, SpecRecord | null>();
   private readonly responseParts = new Map<object, ResponseParts | null>();
+  /** `ResponseParts.exampleKeys` of each `examples` map. */
+  private readonly exampleKeys = new Map<object, ReadonlyMap<string, string>>();
   private readonly responses = new Map<object, Map<object, SpecRecord>>();
 
   constructor(
@@ -779,15 +801,20 @@ class Swagger2Upgrader {
     trail: Trail,
     fields?: FindingGroup['fields'],
   ): FindingGroup {
-    const path = trailPointer(trail);
     let group = this.groups.get(kind);
+    if (group !== undefined && group.places.length === LISTED_PLACES) {
+      // Counted only: its place is not listed, so it is not written as a pointer
+      group.count++;
+      return group;
+    }
+    const path = trailPointer(trail);
     if (group === undefined) {
       group = { diagnostic: { severity, code, message, path }, count: 0, places: [], ...(fields && { fields }) };
       this.groups.set(kind, group);
       this.diagnostics.push(group.diagnostic);
     }
     group.count++;
-    if (group.places.length < LISTED_PLACES) group.places.push(path);
+    group.places.push(path);
     return group;
   }
 
@@ -807,7 +834,7 @@ class Swagger2Upgrader {
   /** Counts the entries of `value`, an object or a list, when it is read again: the first time, the document bounds them. */
   private chargeAgain(value: unknown): void {
     if (value === null || typeof value !== 'object') return;
-    if (this.alreadyRead.has(value)) this.charge(Object.keys(value).length);
+    if (this.alreadyRead.has(value)) this.charge(Array.isArray(value) ? value.length : Object.keys(value).length);
     else this.alreadyRead.add(value);
   }
 
@@ -857,7 +884,8 @@ class Swagger2Upgrader {
    * `https`, in the order written, without duplicates, in any letter case
    * (`HTTP`). `ws` and `wss` are valid 2.0 schemes, but an HTTP operation is
    * never sent over them, so they make no server (one diagnostic); anything
-   * else is invalid. `undefined` when absent or not a list.
+   * else is invalid. `undefined` when absent or not a list. A list is read
+   * once, and what is wrong with it is reported at each place that has it.
    */
   private schemeList(value: unknown, trail: Trail): readonly string[] | undefined {
     if (value === undefined) return undefined;
@@ -865,6 +893,17 @@ class Swagger2Upgrader {
       this.invalid(`\`schemes\` must be a list, found ${describeValue(value)}; it is ignored`, trail);
       return undefined;
     }
+    let list = this.schemeLists.get(value);
+    if (list === undefined) {
+      list = this.readSchemes(value);
+      this.schemeLists.set(value, list);
+    }
+    for (const { code, message } of list.findings) this.report('warning', code, message, trail);
+    return list.schemes;
+  }
+
+  private readSchemes(value: readonly unknown[]): SchemeList {
+    const findings: Array<{ code: string; message: string }> = [];
     const schemes: string[] = [];
     const sockets: string[] = [];
     const rejected: string[] = [];
@@ -881,20 +920,18 @@ class Swagger2Upgrader {
       if (rejected.length < LISTED_NAMES) rejected.push(describeValue(entry));
     }
     if (rejectedCount > 0) {
-      this.invalid(
-        `\`schemes\` may only hold "http", "https", "ws" and "wss"; ${rejected.join(', ')}${rejectedCount > rejected.length ? ` and ${rejectedCount - rejected.length} more` : ''} ${rejectedCount === 1 ? 'is' : 'are'} ignored`,
-        trail,
-      );
+      findings.push({
+        code: SPEC_DIAGNOSTIC_CODES.SWAGGER_INVALID_VALUE,
+        message: `\`schemes\` may only hold "http", "https", "ws" and "wss"; ${rejected.join(', ')}${rejectedCount > rejected.length ? ` and ${rejectedCount - rejected.length} more` : ''} ${rejectedCount === 1 ? 'is' : 'are'} ignored`,
+      });
     }
     if (sockets.length > 0) {
-      this.report(
-        'warning',
-        SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
-        `\`schemes\` lists ${listNames(sockets, sockets.length)} (WebSocket), which an HTTP operation is never sent over; no server is made for ${sockets.length === 1 ? 'it' : 'them'}`,
-        trail,
-      );
+      findings.push({
+        code: SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
+        message: `\`schemes\` lists ${listNames(sockets, sockets.length)} (WebSocket), which an HTTP operation is never sent over; no server is made for ${sockets.length === 1 ? 'it' : 'them'}`,
+      });
     }
-    return schemes;
+    return { schemes, findings };
   }
 
   /**
@@ -1225,9 +1262,16 @@ class Swagger2Upgrader {
       }
       return undefined;
     }
-    const urls = this.serverUrls(context.base, schemes, false);
-    const same = urls.length === context.servers.length && urls.every((url, index) => url === context.servers[index]);
-    return same ? undefined : urls.map((url) => ({ url }));
+    // Few lists of schemes are possible, so the URLs, as long as `basePath`, are written and compared once for each
+    const key = schemes.join(' ');
+    let urls = this.operationUrls.get(key);
+    if (!this.operationUrls.has(key)) {
+      const own = this.serverUrls(context.base, schemes, false);
+      const same = own.length === context.servers.length && own.every((url, index) => url === context.servers[index]);
+      urls = same ? undefined : own;
+      this.operationUrls.set(key, urls);
+    }
+    return urls?.map((url) => ({ url }));
   }
 
   // -- Parameters -----------------------------------------------------------
@@ -1491,7 +1535,7 @@ class Swagger2Upgrader {
     const chain: Array<{ node: SpecRecord; trail: Trail; next: SpecRecord | undefined }> = [];
     const onChain = new Set<object>();
     let node: SpecRecord | undefined = start;
-    let nodeTrail = anchorTrail(trail);
+    let nodeTrail = rootTrail(trail);
     while (node !== undefined && !this.itemsSchemas.has(node) && !onChain.has(node)) {
       onChain.add(node);
       const next = ownProperty(node, 'items');
@@ -1795,6 +1839,15 @@ class Swagger2Upgrader {
         setOwnProperty(out, key, response);
         continue;
       }
+      if (NO_STATUS_CODE.test(key)) {
+        this.report(
+          'warning',
+          SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
+          `The response ${describeValue(key)} is for no HTTP status code (100 to 599), and OpenAPI 3.0 has no place for it; it is not converted`,
+          childTrail(trail, key),
+        );
+        continue;
+      }
       const converted = this.response(response, produces, childTrail(trail, key));
       if (converted !== undefined) setOwnProperty(out, key, converted);
     }
@@ -1899,13 +1952,8 @@ class Swagger2Upgrader {
 
     const examplesValue = ownProperty(value, 'examples');
     let examples: SpecRecord | undefined;
-    const exampleKeys = new Map<string, string>();
     if (isSpecObject(examplesValue)) {
       examples = examplesValue;
-      for (const key of Object.keys(examplesValue)) {
-        const essence = mediaTypeEssence(key);
-        if (!exampleKeys.has(essence)) exampleKeys.set(essence, key);
-      }
     } else if (examplesValue !== undefined) {
       this.invalid(
         `\`examples\` must map media types to examples, found ${describeValue(examplesValue)}; it is ignored`,
@@ -1939,11 +1987,25 @@ class Swagger2Upgrader {
       headers,
       schema,
       examples,
-      exampleKeys,
+      exampleKeys: this.exampleKeysOf(examples),
       extensions,
     };
     this.responseParts.set(value, parts);
     return parts;
+  }
+
+  /** The keys of an `examples` map by media type essence, the first key of each, memoised by map. */
+  private exampleKeysOf(examples: SpecRecord | undefined): ReadonlyMap<string, string> {
+    if (examples === undefined) return NO_EXAMPLE_KEYS;
+    const known = this.exampleKeys.get(examples);
+    if (known !== undefined) return known;
+    const keys = new Map<string, string>();
+    for (const key of Object.keys(examples)) {
+      const essence = mediaTypeEssence(key);
+      if (!keys.has(essence)) keys.set(essence, key);
+    }
+    this.exampleKeys.set(examples, keys);
+    return keys;
   }
 
   /** A response Header Object as an OpenAPI 3.0 Header Object, memoised by source. */
@@ -2006,6 +2068,7 @@ class Swagger2Upgrader {
       );
       return undefined;
     }
+    this.chargeAgain(value);
     this.reportUnknownFields(value, SECURITY_SCHEME_FIELDS, trail, 'A Security Scheme Object');
     const type = ownProperty(value, 'type');
     const out: SpecRecord = {};
@@ -2079,14 +2142,30 @@ class Swagger2Upgrader {
 
 type Reporter = (severity: SpecDiagnosticSeverity, code: string, message: string, trail: Trail) => void;
 
-/** A schema found in the current batch. */
+/** A schema found in the current batch, or a map or list of schemas (`properties`, `allOf`, `anyOf`, `oneOf`). */
 interface SchemaNode {
+  readonly value: object;
   readonly trail: Trail;
-  /** The schemas of the batch holding this one. */
-  readonly parents: SpecRecord[];
+  /** The schemas, maps and lists of the batch holding this one. */
+  readonly parents: SchemaNode[];
   /** Whether this schema, or one it leads to, changes (so it is replaced by a new object). */
   dirty: boolean;
 }
+
+/** What a `type` list says. */
+interface TypeList {
+  /** Whether it holds a value that is not a type name. */
+  readonly invalid: boolean;
+  /** The distinct type names, without `null`, in the order written. */
+  readonly types: readonly string[];
+  /** Whether it names `null`. */
+  readonly nullable: boolean;
+  /** One schema per type, for a list of several. */
+  readonly alternatives: readonly SpecRecord[];
+}
+
+/** `type: "null"` read as a list. */
+const NULL_TYPE: readonly unknown[] = ['null'];
 
 /**
  * Rewrites the Schema Object constructs of Swagger 2.0 that OpenAPI 3.0
@@ -2120,81 +2199,96 @@ interface SchemaNode {
  * walks the schemas a root leads to that no earlier batch saw (explicit
  * stack), marks the changed ones and, through parent links, those leading to
  * them, then creates every replacement before filling any, so cycles close.
+ * So is each map or list of schemas and each `type` list, whichever schemas
+ * have it: the replacements of schemas sharing one share its replacement.
  */
 class SchemaRewriter {
   /** Each processed schema to its result: itself, or its replacement. */
   private readonly results = new Map<object, SpecRecord>();
+  /** Each processed map or list of schemas, and whether it leads to a changed one. */
+  private readonly collections = new Map<object, boolean>();
+  /** The replacement of each map or list of schemas that a changed schema has. */
+  private readonly replacements = new Map<object, object>();
+  private readonly typeLists = new Map<readonly unknown[], TypeList>();
 
-  constructor(private readonly report: Reporter) {}
+  /** `chargeAgain` counts the entries of a list that is written out again. */
+  constructor(
+    private readonly report: Reporter,
+    private readonly chargeAgain: (value: unknown) => void,
+  ) {}
 
   rewrite(root: SpecRecord, trail: Trail): SpecRecord {
     const known = this.results.get(root);
     if (known !== undefined) return known;
-    const batch = new Map<object, SchemaNode>([[root, { trail: anchorTrail(trail), parents: [], dirty: false }]]);
-    const order: SpecRecord[] = [];
-    const stack: SpecRecord[] = [root];
+    const first: SchemaNode = { value: root, trail: rootTrail(trail), parents: [], dirty: false };
+    const batch = new Map<object, SchemaNode>([[root, first]]);
+    const collections = new Map<object, SchemaNode>();
+    const order: SchemaNode[] = [];
+    const stack: SchemaNode[] = [first];
+    /** Links `child`, where it is a schema, to the `holder` it was found in. */
+    const visit = (child: unknown, holder: SchemaNode, segment: string | number): void => {
+      if (!isSpecObject(child)) return;
+      const result = this.results.get(child);
+      if (result !== undefined) {
+        if (result !== child) holder.dirty = true;
+        return;
+      }
+      let node = batch.get(child);
+      if (node === undefined) {
+        node = { value: child, trail: childTrail(holder.trail, segment), parents: [], dirty: false };
+        batch.set(child, node);
+        stack.push(node);
+      }
+      node.parents.push(holder);
+    };
+    /** Links the map or list of schemas `value` to its `holder`, and its entries to it where it is found first. */
+    const visitCollection = (value: SpecRecord | unknown[], holder: SchemaNode, keyword: string): void => {
+      const changed = this.collections.get(value);
+      if (changed !== undefined) {
+        if (changed) holder.dirty = true;
+        return;
+      }
+      let node = collections.get(value);
+      if (node === undefined) {
+        node = { value, trail: childTrail(holder.trail, keyword), parents: [], dirty: false };
+        collections.set(value, node);
+        if (Array.isArray(value)) {
+          for (let index = 0; index < value.length; index++) visit(value[index], node, index);
+        } else {
+          for (const name of Object.keys(value)) visit(value[name], node, name);
+        }
+      }
+      node.parents.push(holder);
+    };
+
     while (stack.length > 0) {
-      const schema = stack.pop() as SpecRecord;
-      const node = batch.get(schema) as SchemaNode;
-      order.push(schema);
+      const node = stack.pop() as SchemaNode;
+      const schema = node.value as SpecRecord;
+      order.push(node);
       if (this.changes(schema, node.trail)) node.dirty = true;
-      this.forEachSubschema(schema, node.trail, (child, childTrail) => {
-        const result = this.results.get(child);
-        if (result !== undefined) {
-          if (result !== child) node.dirty = true;
-          return;
-        }
-        let childNode = batch.get(child);
-        if (childNode === undefined) {
-          childNode = { trail: childTrail(), parents: [], dirty: false };
-          batch.set(child, childNode);
-          stack.push(child);
-        }
-        childNode.parents.push(schema);
-      });
+      for (const keyword of ['items', 'not', 'additionalProperties']) visit(ownProperty(schema, keyword), node, keyword);
+      for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
+        const list = ownProperty(schema, keyword);
+        if (Array.isArray(list)) visitCollection(list, node, keyword);
+      }
+      const properties = ownProperty(schema, 'properties');
+      if (isSpecObject(properties)) visitCollection(properties, node, 'properties');
     }
-    const queue = order.filter((schema) => (batch.get(schema) as SchemaNode).dirty);
+
+    const queue = [...order, ...collections.values()].filter((node) => node.dirty);
     while (queue.length > 0) {
-      for (const parent of (batch.get(queue.pop() as SpecRecord) as SchemaNode).parents) {
-        const parentNode = batch.get(parent) as SchemaNode;
-        if (parentNode.dirty) continue;
-        parentNode.dirty = true;
+      for (const parent of (queue.pop() as SchemaNode).parents) {
+        if (parent.dirty) continue;
+        parent.dirty = true;
         queue.push(parent);
       }
     }
-    for (const schema of order) this.results.set(schema, (batch.get(schema) as SchemaNode).dirty ? {} : schema);
-    for (const schema of order) {
-      const result = this.results.get(schema) as SpecRecord;
-      if (result !== schema) this.fill(result, schema);
+    for (const { value, dirty } of collections.values()) this.collections.set(value, dirty);
+    for (const { value, dirty } of order) this.results.set(value, dirty ? {} : (value as SpecRecord));
+    for (const { value, dirty } of order) {
+      if (dirty) this.fill(this.results.get(value) as SpecRecord, value as SpecRecord);
     }
     return this.results.get(root) as SpecRecord;
-  }
-
-  /** Calls `visit` for each object subschema, with a lazily built trail. */
-  private forEachSubschema(
-    schema: SpecRecord,
-    trail: Trail,
-    visit: (child: SpecRecord, childTrail: () => Trail) => void,
-  ): void {
-    for (const keyword of ['items', 'not', 'additionalProperties']) {
-      const child = ownProperty(schema, keyword);
-      if (isSpecObject(child)) visit(child, () => childTrail(trail, keyword));
-    }
-    for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
-      const list = ownProperty(schema, keyword);
-      if (!Array.isArray(list)) continue;
-      for (let index = 0; index < list.length; index++) {
-        const child: unknown = list[index];
-        if (isSpecObject(child)) visit(child, () => childTrail(childTrail(trail, keyword), index));
-      }
-    }
-    const properties = ownProperty(schema, 'properties');
-    if (isSpecObject(properties)) {
-      for (const name of Object.keys(properties)) {
-        const child = properties[name];
-        if (isSpecObject(child)) visit(child, () => childTrail(childTrail(trail, 'properties'), name));
-      }
-    }
   }
 
   /** Whether `schema` itself changes; reports what it cannot convert exactly. */
@@ -2217,11 +2311,10 @@ class SchemaRewriter {
         );
       }
     }
-    const types = Array.isArray(type) ? type : type === 'null' ? [type] : undefined;
-    if (types !== undefined) {
+    const list = this.typeListOf(type);
+    if (list !== undefined) {
       changes = true;
-      const names = types.filter((entry): entry is string => typeof entry === 'string');
-      if (names.length !== types.length) {
+      if (list.invalid) {
         this.report(
           'warning',
           SPEC_DIAGNOSTIC_CODES.SWAGGER_INVALID_VALUE,
@@ -2229,7 +2322,7 @@ class SchemaRewriter {
           childTrail(trail, 'type'),
         );
       }
-      if (!names.some((name) => name !== 'null')) {
+      if (list.types.length === 0) {
         this.report(
           'warning',
           SPEC_DIAGNOSTIC_CODES.SWAGGER_NOT_CONVERTED,
@@ -2274,12 +2367,26 @@ class SchemaRewriter {
     return changes;
   }
 
-  /**
-   * Fills `target` with `schema`'s fields, changed as described on the class.
-   * Every object in a subschema slot was walked, so it has a result.
-   */
+  /** The value of a subschema slot in a replacement. Every object in one was walked, so it has a result. */
+  private readonly resultOf = (value: unknown): unknown => (isSpecObject(value) ? this.results.get(value) : value);
+
+  /** The map or list of schemas `value` in a replacement: one new object for all that share it. */
+  private replacementOf(value: SpecRecord | unknown[]): object {
+    let replacement = this.replacements.get(value);
+    if (replacement !== undefined) return replacement;
+    if (Array.isArray(value)) {
+      replacement = value.map(this.resultOf);
+    } else {
+      const properties: SpecRecord = {};
+      for (const name of Object.keys(value)) setOwnProperty(properties, name, this.resultOf(value[name]));
+      replacement = properties;
+    }
+    this.replacements.set(value, replacement);
+    return replacement;
+  }
+
+  /** Fills `target` with `schema`'s fields, changed as described on the class. */
   private fill(target: SpecRecord, schema: SpecRecord): void {
-    const result = (value: unknown): unknown => (isSpecObject(value) ? this.results.get(value) : value);
     const type = ownProperty(schema, 'type');
     const xNullable = ownProperty(schema, 'x-nullable');
     const convertsNullable = typeof xNullable === 'boolean' && ownProperty(schema, 'nullable') === undefined;
@@ -2287,25 +2394,19 @@ class SchemaRewriter {
       const value = schema[key];
       switch (key) {
         case 'items':
-          setOwnProperty(target, key, Array.isArray(value) ? {} : result(value));
+          setOwnProperty(target, key, Array.isArray(value) ? {} : this.resultOf(value));
           break;
         case 'allOf':
         case 'anyOf':
         case 'oneOf':
-          setOwnProperty(target, key, Array.isArray(value) ? value.map(result) : value);
+          setOwnProperty(target, key, Array.isArray(value) ? this.replacementOf(value) : value);
           break;
         case 'not':
         case 'additionalProperties':
-          setOwnProperty(target, key, result(value));
+          setOwnProperty(target, key, this.resultOf(value));
           break;
         case 'properties':
-          if (isSpecObject(value)) {
-            const properties: SpecRecord = {};
-            for (const name of Object.keys(value)) setOwnProperty(properties, name, result(value[name]));
-            setOwnProperty(target, key, properties);
-          } else {
-            setOwnProperty(target, key, value);
-          }
+          setOwnProperty(target, key, isSpecObject(value) ? this.replacementOf(value) : value);
           break;
         case 'discriminator':
           setOwnProperty(target, key, typeof value === 'string' ? { propertyName: value } : value);
@@ -2333,19 +2434,34 @@ class SchemaRewriter {
       target['type'] = 'string';
       target['format'] = 'binary';
     }
-    if (Array.isArray(type)) this.fillTypeList(target, type);
-    else if (type === 'null') this.fillTypeList(target, [type]);
+    const list = this.typeListOf(type);
+    if (list !== undefined) this.fillTypeList(target, list);
+  }
+
+  /** What `type` says when it is a list, or `"null"` alone; `undefined` for any other value. Each list is read once. */
+  private typeListOf(type: unknown): TypeList | undefined {
+    const value: readonly unknown[] | undefined = Array.isArray(type) ? type : type === 'null' ? NULL_TYPE : undefined;
+    if (value === undefined) return undefined;
+    const known = this.typeLists.get(value);
+    if (known !== undefined) return known;
+    // A set for membership, so a list of any length is de-duplicated in linear time; it keeps the order written
+    const names = new Set<string>();
+    let invalid = false;
+    for (const entry of value) {
+      if (typeof entry === 'string') names.add(entry);
+      else invalid = true;
+    }
+    const nullable = names.delete('null');
+    const types = [...names];
+    const alternatives: SpecRecord[] = types.length > 1 ? types.map((name) => ({ type: name })) : [];
+    if (nullable && alternatives.length > 0) alternatives[0]['nullable'] = true;
+    const list: TypeList = { invalid, types, nullable, alternatives };
+    this.typeLists.set(value, list);
+    return list;
   }
 
   /** Replaces a `type` list as described on the class. */
-  private fillTypeList(target: SpecRecord, type: readonly unknown[]): void {
-    // A set for membership, so a list of any length is de-duplicated in linear time; it keeps the order written
-    const names = new Set<string>();
-    for (const entry of type) {
-      if (typeof entry === 'string') names.add(entry);
-    }
-    const nullable = names.has('null');
-    const types = [...names].filter((name) => name !== 'null');
+  private fillTypeList(target: SpecRecord, { types, nullable, alternatives }: TypeList): void {
     delete target['type'];
     if (types.length === 1) {
       target['type'] = types[0];
@@ -2353,13 +2469,14 @@ class SchemaRewriter {
       return;
     }
     if (types.length === 0) return;
-    const alternatives: SpecRecord[] = types.map((name) => ({ type: name }));
-    if (nullable) alternatives[0]['nullable'] = true;
     if (ownProperty(target, 'anyOf') === undefined) {
       target['anyOf'] = alternatives;
-    } else {
-      const allOf = ownProperty(target, 'allOf');
-      target['allOf'] = [...(Array.isArray(allOf) ? allOf : []), { anyOf: alternatives }];
+      return;
     }
+    // The members of `allOf` are written out for each schema that needs one more
+    const allOf = ownProperty(target, 'allOf');
+    const members: unknown[] = Array.isArray(allOf) ? allOf : [];
+    this.chargeAgain(members);
+    target['allOf'] = [...members, { anyOf: alternatives }];
   }
 }
