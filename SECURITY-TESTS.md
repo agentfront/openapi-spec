@@ -40,7 +40,7 @@ The categories, with the layer that owns each one and what its tests hold it to:
 | Category | Layer | What holds |
 | --- | --- | --- |
 | `ATK-READ` | 1 | References, versions and response keys are read as the specification says, and any value gets an answer. |
-| `ATK-CONVERT` | 2 | Converting a Swagger 2.0 document costs what its size says, whatever its objects share. |
+| `ATK-CONVERT` | 2 | Converting a Swagger 2.0 document stays within a budget that counts all it creates, whatever its objects share. |
 | `ATK-ESCAPE` | 3 | Text of a document in a finding shows every character it holds, and none that a terminal obeys. |
 
 ## Rules for changing the library
