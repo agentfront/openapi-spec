@@ -1,5 +1,17 @@
 ## [1.1.0] - 2026-12-28
 
+### Added
+- Single-run schema conversion for shared schemas.
+
+### Changed
+- Enhanced Swagger 2.0 conversion logic and diagnostics.
+
+### Fixed
+- Fixed Swagger 2.0 conversion to accurately count read objects.
+
+### Security
+- Integrated security tests with new configurations.
+
 ## [1.0.1] - 2026-12-26
 
 ### Security
