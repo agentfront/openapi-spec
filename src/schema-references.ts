@@ -92,9 +92,9 @@ function childPosition(position: Position, key: string): Position | undefined {
 
 /**
  * `schema` with a `$ref` that has a keyword beside it other than a description: the reference goes last in `allOf`,
- * so a pointer to a member already there still names it. In a document whose schemas share a long list (`written`
- * holds those met), the list is written out for the first of them; for the others it is one member, which means the
- * same
+ * so a pointer to a member already there still names it. Not so where schemas share one list object of more than
+ * `SHARED_MEMBERS_WRITTEN` members (`written` holds those met): the list is written out for the first schema read, and
+ * for the others it is one member, which means the same but is another place. A document parsed from JSON shares none
  */
 function wrapReference(schema: Record<string, unknown>, written: Set<unknown>): void {
   const ref = ownProperty(schema, '$ref');

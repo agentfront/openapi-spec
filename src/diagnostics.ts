@@ -139,8 +139,9 @@ export type SpecDiagnosticCode = (typeof SPEC_DIAGNOSTIC_CODES)[keyof typeof SPE
  * Letters, marks, digits, punctuation, symbols and spaces have none of them.
  * The characters past U+FFFF with one of them cannot be in a class of an
  * expression without the `u` flag: `escapeUnsafeCharacters` replaces those
- * too. A string, so no compiler turns an escaped U+2028 into a raw line
- * separator, which would end a regular expression literal.
+ * too, and leaves the variation selector of an emoji, which this class holds.
+ * A string, so no compiler turns an escaped U+2028 into a raw line separator,
+ * which would end a regular expression literal.
  */
 export const UNSAFE_CHARACTER_CLASS =
   '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890\\u0891\\u08e2\\u115f\\u1160' +
@@ -184,11 +185,14 @@ function escapeCharacter(character: string): string {
  * `text` with each unsafe character (see `UNSAFE_CHARACTER_CLASS`) and each
  * lone surrogate replaced by its `\uXXXX` escape, so what is shown of it is
  * all it holds and no newline or terminal escape sequence reaches a log. A
- * character past U+FFFF is two escapes, as in JSON. Ordinary text comes back
- * unchanged, and so does an emoji, a flag or a keycap; the zero width joiner
- * between the parts of a joined emoji is written as its escape. For a caller
- * that puts document text into a message of its own; the functions of this
- * module do it themselves.
+ * character past U+FFFF is two escapes, as in JSON. Letters, marks, digits and
+ * punctuation of every script come back unchanged, and so does an emoji, the
+ * flag of a country or a keycap. Characters a reader does not see are escaped
+ * in ordinary text too: a soft hyphen, the zero width joiner (in Persian, or
+ * between the parts of a joined emoji), the variation selector of an ideograph
+ * and the tag characters in the flags of England, Scotland and Wales. For a
+ * caller that puts document text into a message of its own; the functions of
+ * this module do it themselves.
  */
 export function escapeUnsafeCharacters(text: string): string {
   return text.replace(UNSAFE_CHARACTERS, escapeCharacter);
